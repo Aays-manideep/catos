@@ -1,0 +1,22 @@
+# secrets and local settings: never commit
+.env
+.env.*
+!.env.example
+*.p8
+*.pem
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+backend/data/
+
+# Node
+node_modules/
+frontend/dist/
+backend/web/
+
+# deploy zips and local databases
+*.zip
+*.db

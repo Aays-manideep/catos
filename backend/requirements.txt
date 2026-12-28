@@ -1,0 +1,22 @@
+# API
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+
+# Connectors
+databricks-sdk>=0.50           # Unity Catalog
+snowflake-connector-python>=3.12
+cryptography>=42          # reading the Snowflake private key
+azure-storage-blob>=12.20      # ADLS Gen2 + Blob Storage v2
+azure-identity>=1.17           # az login / service principal / managed identity
+azure-keyvault-secrets>=4.8    # secrets from Key Vault (KEY_VAULT_URL)
+pyarrow>=16.0                  # reading Parquet schemas from file footers
+psycopg[binary]>=3.2           # PostgreSQL
+
+# Metadata store (Azure SQL). Also needs "ODBC Driver 18 for SQL Server" installed on the machine.
+pyodbc>=5.1
+
+# Tests
+pytest>=8.0
+httpx>=0.27
