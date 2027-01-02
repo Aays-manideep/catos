@@ -3,7 +3,9 @@ Data quality tables (Databricks DQX).
 
 dq_rules  the checks for a table, as DQX writes them. The DQX profiler suggests them (status 'suggested');
           a data steward or engineer turns them on ('active') or off ('off'). Only active checks run.
-dq_runs   every DQX job CatOS started: a profile (suggests checks, profiles columns) or a check run (scores the table).
+dq_runs   every DQX job CatOS started: a profile (suggests checks, profiles columns), a check run (scores the table) or
+          a collect run (picks up pipeline results). Kind 'pipeline' is a run of the checks inside someone's pipeline:
+          it covers the rows that run was writing, so it never changes the table's own score.
 dq_schedules  tables whose checks run by themselves (daily or weekly), and when next.
 dq_table_stats  size, files, rows and when the data last changed, per table (from DESCRIBE DETAIL in Databricks).
 
@@ -83,6 +85,8 @@ INDEXES = [
 register_tables(TABLES, INDEXES)
 # added later: which of the six quality dimensions a check measures (see dimensions.py)
 register_columns([("dq_rules", "dimension", "{CODE}"),
+                  # where this table's pipeline saves the result of each run (catalog.schema.table), for CatOS to pick up
+                  ("dq_table_options", "results_table", "{FULL}"),
                   # a check run's rows failing per dimension, small, for product and domain roll-ups:
                   # {"completeness": 12, ...} (only dimensions with error checks in that run)
                   ("dq_runs", "dimensions_json", "{LONG}")])

@@ -148,6 +148,31 @@ class FakeConnector(BaseConnector):
         prefix = f"{container}.{schema}."
         return [e for e in edges if e.source.startswith(prefix) or e.target.startswith(prefix)]
 
+    def get_column_lineage(self, full_name: str, columns: list[str], days: int = 90) -> dict:
+        """Sample column lineage: along each table-to-table link, columns with the same name are linked, and the demo's
+        calculated columns are linked to the columns they are worked out from."""
+        container, schema, _ = full_name.split(".")
+        edges = []
+
+        def names(table: str) -> set[str]:
+            try:
+                return {c.name for c in self.get_columns(table)}
+            except NotFoundError:
+                return set()
+        calculated = {}
+        if _demo_on():
+            from app.core.connectors import demo_data as demo
+            calculated = demo.CALCULATED
+        for link in self.get_lineage(container, schema):
+            if full_name not in (link.source, link.target):
+                continue
+            src, tgt = names(link.source), names(link.target)
+            pairs = {(c, c) for c in src & tgt}
+            pairs |= {(s, t) for (st, s, tt, t) in calculated if st == link.source and tt == link.target and s in src and t in tgt}
+            edges += [{"source_table": link.source, "source_column": s, "target_table": link.target, "target_column": t,
+                       "last_seen": "2026-12-28 02:10:00"} for s, t in sorted(pairs)]
+        return {"edges": edges, "days": days}
+
     def get_table_activity(self, full_name: str, days: int = 90) -> dict:
         """Sample transformation and usage, shaped like the Unity connector's."""
         writes = [{"entity_type": "JOB", "entity_id": "41827", "created_by": "etl@example.com",

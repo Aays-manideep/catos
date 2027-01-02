@@ -50,6 +50,11 @@ class ErrorRecordsIn(BaseModel):
     quarantine_table: Optional[str] = Field(None, max_length=600)   # catalog.schema.table for every failing row
 
 
+class PipelineIn(BaseModel):
+    """Where the table's pipeline saves each run's result, for CatOS to pick up."""
+    results_table: Optional[str] = Field(None, max_length=600)      # catalog.schema.table, empty = nowhere
+
+
 class ScheduleIn(BaseModel):
     """How often the table's checks run by themselves: daily, weekly, or null for never."""
     cadence: Optional[str] = None

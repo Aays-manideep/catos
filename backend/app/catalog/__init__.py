@@ -35,6 +35,8 @@ def _setup(ctx):
     from app.catalog.activity import ActivityService
     from app.core.connectors.registry import get_connector
     ctx.services["activity"] = ActivityService(ctx.db, ctx.services["catalog"], curation, get_connector)
+    from app.catalog.column_lineage import ColumnLineageService
+    ctx.services["column_lineage"] = ColumnLineageService(ctx.db, ctx.services["catalog"], curation, get_connector)
     from app.catalog.usage import how_to_use
     host = getattr(ctx.settings, "databricks_host", None)
     ctx.services["catalog"].on_detail.append(lambda user, table: table.update(use=how_to_use(table, host)))

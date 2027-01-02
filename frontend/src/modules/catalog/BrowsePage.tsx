@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router";
+import { useSearchParams } from "react-router";
 import { PRODUCT_TYPES, ago, names, pl, platformName } from "../../lib/format";
 import { useSession } from "../../app/session";
 import { useCatalog, useDomains, useDqScores, useDqStats, useMarkets, useProducts, useSla, useUsage } from "../../lib/queries";
@@ -7,7 +7,7 @@ import type { CatalogRow, DqScore, ProductType } from "../../lib/types";
 import { ScoreRing } from "../../ui/Quality";
 import { Empty, PageHeader, PlatformTile } from "../../ui/bits";
 import { Icon } from "../../ui/Icons";
-import { TableCard } from "./TableCard";
+import { TableRows } from "./TableRows";
 
 /** Wait until typing pauses before searching. */
 function useDebounced<T>(value: T, ms = 250): T {
@@ -18,11 +18,12 @@ function useDebounced<T>(value: T, ms = 250): T {
 const PAGE = 48;
 type View = "schemas" | "cards" | "list";
 const VIEWS: View[] = ["schemas", "cards", "list"];
-const savedView = (): View => { try { const v = localStorage.getItem("mc.browseView") as View; return VIEWS.includes(v) ? v : "schemas"; } catch { return "schemas"; } };
+const savedView = (): View => { try { const v = localStorage.getItem("mc.browseView2") as View; return VIEWS.includes(v) ? v : "cards"; } catch { return "cards"; } };
 const groupKey = (t: CatalogRow) => `${t.source_system_id}|${t.container}.${t.schema_name}`;
 
 type Kind = "" | "data" | "report";
-const typeOf = (t: CatalogRow) => [t.asset_type, t.format].filter(Boolean).join(", ");
+const keep = (key: string, on: boolean) => { try { localStorage.setItem(key, on ? "1" : "0"); } catch { /* private mode */ } };
+const kept = (key: string, normal: boolean) => { try { const v = localStorage.getItem(key); return v === null ? normal : v === "1"; } catch { return normal; } };
 
 // Every verified table, grouped by schema. The search box keeps its text in the URL (?q=), so a search can be shared.
 export function BrowsePage() {
@@ -31,7 +32,7 @@ export function BrowsePage() {
   const [source, setSource] = useState("");
   // ?type=report (Home's Reports scope) or ?type=data: reports are Power BI reports, data is everything else
   const [kind, setKind] = useState<Kind>(() => (params.get("type") === "report" || params.get("type") === "data") ? params.get("type") as Kind : "");
-  const [view, setView] = useState<View>(savedView);
+  const [view, setView] = useState<View>(() => params.get("schema") ? "schemas" : savedView());
   const [schema, setSchema] = useState(params.get("schema") ?? "");    // an open schema card: "source id|catalog.schema"
   const [limit, setLimit] = useState(PAGE);
   const dqOn = useSession().moduleOn("dq");
@@ -47,13 +48,14 @@ export function BrowsePage() {
   const [sub, setSub] = useState(Number(params.get("sub") ?? 0));
   const [ptype, setPtype] = useState<ProductType | "">((params.get("ptype") ?? "") as ProductType | "");
   const [where, setWhere] = useState(Number(params.get("where") ?? 0));    // a region or market id
+  const [filters, setFilters] = useState(() => kept("mc.browseFilters", window.innerWidth >= 1024));       // the filter panel: open or folded away
   const places = useMarkets().data;
   const fid = useId();
   const parentOf = useMemo(() => new Map(domains.map(d => [d.id, d.parent_id])), [domains]);
   const typeOfProduct = useMemo(() => new Map(products.map(p => [p.id, p.product_type])), [products]);
   const up = (id: number) => { const out: number[] = []; for (let c: number | null | undefined = id; c != null && !out.includes(c); c = parentOf.get(c)) out.push(c); return out; };
   const inDomain = sub || dom || lob;
-  const pickView = (v: View) => { setView(v); try { localStorage.setItem("mc.browseView", v); } catch { /* private mode */ } };
+  const pickView = (v: View) => { setView(v); try { localStorage.setItem("mc.browseView2", v); } catch { /* private mode */ } };
   const query = useDebounced(q);
   useEffect(() => setLimit(PAGE), [query, source, kind, inDomain, ptype, where, schema]);
   useEffect(() => {   // keep the URL in step, so a search can be shared
@@ -93,6 +95,18 @@ export function BrowsePage() {
   const asCards = view === "cards" || (view === "schemas" && (!!query.trim() || !!openGroup));
   const cardRows = view === "schemas" && openGroup && !query.trim() ? openGroup : shown;
 
+  const facts = { dqOn, scores: dqScores, stats: dqStats, usage, sla };
+  const clear = () => { setLob(0); setDom(0); setSub(0); setPtype(""); setSource(""); setWhere(0); setKind(""); };
+  const nameOf = (id: number) => domains.find(d => d.id === id)?.name ?? "";
+  const placeName = [...(places?.regions ?? []), ...(places?.markets ?? [])].find(x => x.id === where)?.name;
+  const on: [string, () => void][] = [   // what is being filtered, each removable
+    ...(inDomain ? [[nameOf(inDomain), () => { setLob(0); setDom(0); setSub(0); }] as [string, () => void]] : []),
+    ...(source ? [[source, () => setSource("")] as [string, () => void]] : []),
+    ...(ptype ? [[PRODUCT_TYPES[ptype].label, () => setPtype("")] as [string, () => void]] : []),
+    ...(where ? [[placeName ?? "Place", () => setWhere(0)] as [string, () => void]] : []),
+    ...(kind ? [[kind === "report" ? "Reports" : "Data", () => setKind("")] as [string, () => void]] : []),
+  ];
+
   return (
     <>
       <PageHeader title="Data discovery" hint="Tables, views and reports from verified scans, with who owns them and where they come from." />
@@ -106,48 +120,54 @@ export function BrowsePage() {
         <span className="text-[13px] text-muted" aria-live="polite">
           {view === "schemas" && !query.trim() && !openGroup ? `${pl(groups.length, "schema")}, ${pl(shown.length, "table")}` : pl(asCards ? cardRows.length : shown.length, "result")}</span>
         <div role="group" aria-label="View" className="ml-auto flex gap-1.5">
-          <button type="button" className="chip-filter" aria-pressed={view === "schemas"} onClick={() => pickView("schemas")}>Schemas</button>
           <button type="button" className="chip-filter" aria-pressed={view === "cards"} onClick={() => { pickView("cards"); setSchema(""); }}>Tables</button>
-          <button type="button" className="chip-filter" aria-pressed={view === "list"} onClick={() => { pickView("list"); setSchema(""); }}>List</button>
+          <button type="button" className="chip-filter" aria-pressed={view === "schemas"} onClick={() => pickView("schemas")}>Schemas</button>
+          <button type="button" className="chip-filter" aria-pressed={view === "list"} onClick={() => { pickView("list"); setSchema(""); }}>By schema</button>
         </div>
+        <button type="button" className="chip-filter flex items-center gap-1.5" aria-expanded={filters} aria-controls={`${fid}-filters`}
+                onClick={() => { setFilters(!filters); keep("mc.browseFilters", !filters); }}>
+          <Icon.filter size={15} />{filters ? "Hide filters" : "Filters"}{on.length > 0 && <span className="rounded-full bg-brand px-1.5 text-[11px] leading-[18px] font-semibold text-white">{on.length}</span>}</button>
       </div>
+      {!filters && on.length > 0 && (
+        <ul aria-label="Filters in use" className="m-0 flex list-none flex-wrap gap-2 p-0">
+          {on.map(([text, off]) => <li key={text}><button type="button" onClick={off} className="flex min-h-8 items-center gap-1.5 rounded-full border border-brand bg-brand-soft px-3 text-[13px] font-medium text-brand">
+            {text}<Icon.close size={13} /><span className="sr-only">Remove this filter</span></button></li>)}
+          <li><button type="button" className="btn btn-ghost btn-sm" onClick={clear}>Clear all</button></li>
+        </ul>)}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[1fr_280px]">
-      <aside aria-label="Filters" className="card flex flex-col gap-4 px-4 py-4 lg:sticky lg:top-[84px] lg:order-2">
+      <div className={`grid items-start gap-5 ${filters ? "lg:grid-cols-[minmax(0,1fr)_280px]" : ""}`}>
+      <aside id={`${fid}-filters`} hidden={!filters} aria-label="Filters" className="card flex-col gap-1 px-4 py-4 [&:not([hidden])]:flex lg:sticky lg:top-[84px] lg:order-2">
         <div className="flex items-center justify-between">
           <h2 className="m-0 text-[15px] font-semibold">Filters</h2>
-          {(inDomain || ptype || source || where || kind) && <button type="button" className="btn btn-ghost btn-sm"
-            onClick={() => { setLob(0); setDom(0); setSub(0); setPtype(""); setSource(""); setWhere(0); setKind(""); }}>Clear all</button>}
+          {on.length > 0 && <button type="button" className="btn btn-ghost btn-sm" onClick={clear}>Clear all</button>}
         </div>
         {domains.length > 0 && <>
-        <FilterGroup label="Domain">
+        <FilterGroup label="Domain" used={!!inDomain} start>
           <Select id={`${fid}-lob`} label="Line of business" value={lob} onChange={v => { setLob(v); setDom(0); setSub(0); }}
                   options={domains.filter(d => d.level === 1).map(d => [d.id, d.name])} />
           <Select id={`${fid}-dom`} label="Domain" value={dom} disabled={!lob} onChange={v => { setDom(v); setSub(0); }}
                   options={domains.filter(d => lob && d.parent_id === lob).map(d => [d.id, d.name])} />
-        </FilterGroup>
-        <FilterGroup label="Subdomain">
-          <Select id={`${fid}-sub`} label="Subdomain" value={sub} disabled={!dom} onChange={setSub} hideLabel
+          <Select id={`${fid}-sub`} label="Subdomain" value={sub} disabled={!dom} onChange={setSub}
                   options={domains.filter(d => dom && d.parent_id === dom).map(d => [d.id, d.name])} />
         </FilterGroup>
         </>}
-        <FilterGroup label="Source">
+        <FilterGroup label="Source" used={!!source} start>
           <Radios name={`${fid}-src`} value={source} onChange={setSource}
                   options={[["", "All sources", ofKind.length], ...sources.filter(x => ofKind.some(t => t.source_name === x))
                     .map(x => [x, x, ofKind.filter(t => t.source_name === x).length] as [string, string, number])]} />
         </FilterGroup>
-        <FilterGroup label="Analytical (product type)">
+        <FilterGroup label="Analytical (product type)" used={!!ptype}>
           <Radios name={`${fid}-type`} value={ptype} onChange={v => setPtype(v as ProductType | "")}
                   options={[["", "Any type", null], ...Object.entries(PRODUCT_TYPES).map(([k, t]) =>
                     [k, t.label, rows.filter(r => matches(r, "type") && r.data_products.some(p => typeOfProduct.get(p.id) === k)).length] as [string, string, number])]} />
         </FilterGroup>
-        {((places?.regions.length ?? 0) + (places?.markets.length ?? 0)) > 0 && <FilterGroup label="Where (region or market)">
+        {((places?.regions.length ?? 0) + (places?.markets.length ?? 0)) > 0 && <FilterGroup label="Where (region or market)" used={!!where}>
           <Select id={`${fid}-where`} label="Where" value={where} onChange={setWhere} hideLabel
                   options={[...(places?.regions ?? []).map(r => [r.id, r.name] as [number, string]),
                             ...(places?.markets ?? []).map(m => [m.id, `${m.name}${m.region_id ? ` (${places?.regions.find(r => r.id === m.region_id)?.name ?? ""})` : ""}`] as [number, string])]} />
         </FilterGroup>}
         {(reports > 0 || kind) && (
-          <FilterGroup label="Kind">
+          <FilterGroup label="Kind" used={!!kind}>
             <Radios name={`${fid}-kind`} value={kind} onChange={v => setKind(v as Kind)}
                     options={[["", "Everything", rows.filter(r => matches(r, "kind")).length], ["data", "Data", rows.filter(r => matches(r, "kind") && !isReport(r)).length],
                               ["report", "Reports", rows.filter(r => matches(r, "kind") && isReport(r)).length]]} />
@@ -179,9 +199,8 @@ export function BrowsePage() {
               <span className="text-[13px] text-muted">{openGroup[0].source_name} · {pl(openGroup.length, "table")}</span>
             </div>
           ) : <h2 id="cards-h" className="sr-only">Tables</h2>}
-          <ul className="grid grid-table-cards m-0 list-none gap-4 p-0">
-            {cardRows.slice(0, limit).map(t => <TableCard key={t.id} t={t} dqOn={dqOn} dq={dqScores[String(t.id)]} stats={dqStats[String(t.id)]} usage={usage[String(t.id)]} sla={sla[String(t.id)]} />)}
-          </ul>
+          <div className="card overflow-hidden"><TableRows rows={cardRows.slice(0, limit)} facts={facts} schema={view !== "schemas" || !openGroup || !!query.trim()}
+            label={view === "schemas" && openGroup && !query.trim() ? `Tables in ${openGroup[0].container}.${openGroup[0].schema_name}` : "Tables"} /></div>
           {cardRows.length > limit && (
             <div className="flex items-center justify-center gap-3 text-sm text-muted">
               Showing {limit} of {cardRows.length}
@@ -207,21 +226,7 @@ export function BrowsePage() {
                 <div className="text-muted">{pl(list.length, "table")}</div>
               </dl>
             </div>
-            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={`Tables in ${first.container}.${first.schema_name}`}><table className="tbl min-w-[560px]"><caption className="sr-only">{`Tables in ${first.container}.${first.schema_name}`}</caption>
-                <thead><tr><th>Table</th><th>Type</th><th className="text-right">Columns</th><th>Scanned</th></tr></thead>
-                <tbody>
-                  {list.map(t => (
-                    <tr key={t.id}>
-                      <td><Link to={`/catalog/${t.id}`} className="hit mono font-semibold">{t.table_name}</Link>
-                        {t.description && <div className="mt-0.5 max-w-[520px] truncate text-xs text-muted">{t.description}</div>}</td>
-                      <td className="text-muted">{typeOf(t) || "—"}</td>
-                      <td className="text-right tabular-nums">{t.column_count}</td>
-                      <td className="text-muted">{ago(t.scanned_at)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <TableRows rows={list} facts={facts} schema={false} label={`Tables in ${first.container}.${first.schema_name}`} />
           </section>
         );
       })}
@@ -276,10 +281,18 @@ function SchemaCard({ list, dqOn, scores, onOpen }: { list: CatalogRow[]; dqOn: 
   );
 }
 
-function FilterGroup({ label, children }: { label: string; children: ReactNode }) {
-  return <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 border-t border-slate-100 p-0 pt-3">
-    <legend className="float-left mb-1 w-full p-0 text-[12.5px] font-semibold text-slate-600">{label}</legend>
-    <div className="clear-both flex flex-col gap-2">{children}</div></fieldset>;
+/** One group of filters. Its heading folds it away; whether it's open is remembered. In use while folded: a dot says so. */
+function FilterGroup({ label, used, start = false, children }: { label: string; used: boolean; start?: boolean; children: ReactNode }) {
+  const key = `mc.filter.${label}`;
+  const [open, setOpen] = useState(() => used || kept(key, start));
+  const id = useId();
+  return <section className="border-t border-slate-100 py-1.5">
+    <h3 className="m-0"><button type="button" aria-expanded={open} aria-controls={id} onClick={() => { setOpen(!open); keep(key, !open); }}
+            className="flex min-h-9 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-1 text-left text-[13px] font-semibold text-slate-800 hover:bg-slate-50">
+      <span className="flex-1">{label}</span>
+      {used && !open && <><span aria-hidden="true" className="h-2 w-2 rounded-full bg-brand" /><span className="sr-only">in use</span></>}
+      <span aria-hidden="true" className={`text-slate-500 transition-transform duration-150 ${open ? "rotate-180" : ""}`}><Icon.chevron size={15} /></span></button></h3>
+    <div id={id} role="group" aria-label={label} hidden={!open} className="flex-col gap-2 pt-1 pb-2 [&:not([hidden])]:flex">{children}</div></section>;
 }
 
 function Select<T extends string | number>({ id, label, value, options, onChange, disabled = false, hideLabel = false }: {

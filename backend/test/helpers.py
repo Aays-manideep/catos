@@ -14,6 +14,11 @@ from app.catalog.repository import CatalogRepository
 from app.onboarding.repository import OnboardingRepository
 
 
+def plain(params) -> list[dict]:
+    """SQL parameters as {name, value}, whether the Databricks SDK is installed (objects) or not (dicts)."""
+    return [p if isinstance(p, dict) else {"name": p.name, "value": p.value} for p in params]
+
+
 class Repos:
     def __init__(self, db):
         self.db = db

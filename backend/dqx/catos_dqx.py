@@ -7,13 +7,15 @@
 # MAGIC
 # MAGIC | parameter | meaning |
 # MAGIC |---|---|
-# MAGIC | `mode` | `profile` = look at the data and suggest checks; `check` = run the checks CatOS sends; `details` = size and freshness of several tables |
+# MAGIC | `mode` | `profile` = look at the data and suggest checks; `check` = run the checks CatOS sends; `details` = size and freshness of several tables; `collect` = bring back pipeline results |
 # MAGIC | `table` | `catalog.schema.table` (`details`: `catalog.schema.*`) |
 # MAGIC | `checks` | the checks to run, as JSON (or `gz:` + base64 gzip of the JSON when long); `details`: the tables |
 # MAGIC | `sample_fraction` | share of rows the profiler reads, e.g. `0.3` |
 # MAGIC | `samples` | check mode: how many failing rows to bring back to CatOS (0 = none) |
 # MAGIC | `show_text` | `true` = those rows show text values; else text is masked as ••• (numbers and dates show) |
 # MAGIC | `quarantine` | check mode: `catalog.schema.table` that every failing row is appended to; empty = write nothing |
+# MAGIC | `results_table` | where the table's own pipeline saves the result of each run ("Check in motion" in CatOS) |
+# MAGIC | `results_since` | only bring back pipeline results saved after this time |
 # MAGIC
 # MAGIC What comes back to CatOS (with `dbutils.notebook.exit`) is a small JSON summary: the suggested checks and a
 # MAGIC profile per column (empty and distinct counts; lowest and highest value for numbers and dates only), or row
@@ -57,7 +59,7 @@ from databricks.labs.dqx.engine import DQEngine
 from databricks.labs.dqx.profiler.generator import DQGenerator
 from databricks.labs.dqx.profiler.profiler import DQProfiler
 
-dbutils.widgets.dropdown("mode", "profile", ["profile", "check", "details"])
+dbutils.widgets.dropdown("mode", "profile", ["profile", "check", "details", "collect"])
 dbutils.widgets.text("table", "")
 dbutils.widgets.text("checks", "[]")
 dbutils.widgets.text("sample_fraction", "0.3")
@@ -65,16 +67,18 @@ dbutils.widgets.text("dimensions", "{}")   # check mode: {dimension: [positions 
 dbutils.widgets.text("samples", "0")       # check mode: failing rows to bring back to CatOS
 dbutils.widgets.text("show_text", "false") # check mode: show text values in those rows (else •••)
 dbutils.widgets.text("quarantine", "")     # check mode: catalog.schema.table for every failing row (empty = none)
+dbutils.widgets.text("results_table", "")  # catalog.schema.table where the table's pipeline saves its results (empty = none)
+dbutils.widgets.text("results_since", "")  # only results saved after this time
 
 mode = dbutils.widgets.get("mode").strip()
-if mode not in ("profile", "check", "details"):
-    raise ValueError(f"'mode' must be profile, check or details, got {mode!r}")
+if mode not in ("profile", "check", "details", "collect"):
+    raise ValueError(f"'mode' must be profile, check, details or collect, got {mode!r}")
 table = dbutils.widgets.get("table").strip()
 if not table or table.count(".") != 2:
     raise ValueError(f"'table' must be catalog.schema.table, got {table!r}")
 
 ws = WorkspaceClient()
-df = spark.read.table(table) if mode != "details" else None
+df = spark.read.table(table) if mode in ("profile", "check") else None
 
 
 def quoted(name: str) -> str:
@@ -333,6 +337,34 @@ if mode == "check":
         except Exception as exc:       # no write access, bad name: say so, keep the run
             result["quarantine"] = {"table": target, "error": str(exc)[:300]}
     print(f"{result['rows']} rows, {result['rows_failed']} with errors, {result['rows_warned']} with warnings")
+
+# COMMAND ----------
+
+# MAGIC %md ## Pipeline results (mode = collect, and alongside every check run)
+
+# COMMAND ----------
+
+def pipeline_runs() -> list:
+    """Row counts the table's pipeline saved after each run (see "Check in motion" in CatOS), newest 50."""
+    where = dbutils.widgets.get("results_table").strip()
+    since = dbutils.widgets.get("results_since").strip()
+    saved = spark.read.table(where).filter(F.col("table_name") == table)
+    if since:
+        saved = saved.filter(F.col("finished_at") > F.lit(since).cast("timestamp"))
+    return [{"run_key": r["run_key"], "finished_at": r["at"], "result": r["result"]} for r in
+            saved.orderBy(F.col("finished_at").desc()).limit(50)
+                 .select("run_key", "result", F.date_format(F.to_utc_timestamp("finished_at", F.current_timezone()),
+                                                            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").alias("at")).collect()]
+
+
+if mode == "collect":
+    result = {"mode": "collect", "pipeline_runs": pipeline_runs()}       # a missing table fails the run, with Databricks' reason
+    print(f"{len(result['pipeline_runs'])} pipeline results")
+elif mode == "check" and dbutils.widgets.get("results_table").strip():
+    try:
+        result["pipeline_runs"] = pipeline_runs()
+    except Exception as exc:       # the pipeline may not have run yet: the check run itself is fine
+        print(f"Pipeline results skipped: {exc}")
 
 # COMMAND ----------
 

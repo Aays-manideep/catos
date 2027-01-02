@@ -171,7 +171,7 @@ def test_pipeline_export_has_the_active_checks_and_code(client):
     client.patch(f"/api/dq/rules/{off['id']}", json={"status": "off"})
     p = client.get(f"/api/dq/tables/{t['id']}/pipeline").json()
     assert [c["name"] for c in p["checks"]] == [on["name"]] and p["skipped"] == []
-    assert "apply_checks_by_metadata_and_split" in p["snippet"] and on["name"] in p["snippet"]
+    assert "apply_checks_by_metadata" in p["snippet"] and on["name"] in p["snippet"]
     start = p["snippet"].index("r'''") + 4
     assert json.loads(p["snippet"][start:p["snippet"].index("'''", start)])[0]["name"] == on["name"]
 

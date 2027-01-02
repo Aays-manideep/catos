@@ -298,3 +298,32 @@ LINEAGE: list[tuple[str, str]] = [
     (f"{_C}.finance_ledger.budgets", f"{_C}.reports.monthly_pnl"),
     (f"{_C}.oracle_orders.invoices", f"{_C}.finance_ledger.gl_entries"),
 ]
+
+
+# (source table, source column, target table, target column): columns worked out from differently named ones,
+# for the sample column lineage
+CALCULATED: list[tuple[str, str, str, str]] = [(f"{_C}.{st}", sc, f"{_C}.{tt}", tc) for st, sc, tt, tc in [
+    ("sap_inventory.stock_levels", "qty_on_hand", "gold_supply.inventory_health", "qty_available"),
+    ("sap_inventory.stock_levels", "qty_reserved", "gold_supply.inventory_health", "qty_available"),
+    ("sap_inventory.stock_levels", "qty_on_hand", "gold_supply.inventory_health", "weeks_of_cover"),
+    ("sap_inventory.stock_levels", "snapshot_date", "gold_supply.inventory_health", "as_of"),
+    ("demand_planning.forecasts", "forecast_units", "gold_supply.inventory_health", "weeks_of_cover"),
+    ("demand_planning.safety_stock", "target_units", "gold_supply.inventory_health", "below_safety_stock"),
+    ("sap_inventory.goods_movements", "posted_at", "gold_supply.supplier_otif", "month"),
+    ("sap_inventory.goods_movements", "quantity", "gold_supply.supplier_otif", "on_time_in_full_pct"),
+    ("sap_inventory.goods_movements", "document_id", "gold_supply.supplier_otif", "orders"),
+    ("sap_master_data.suppliers", "lead_time_days", "gold_supply.supplier_otif", "on_time_in_full_pct"),
+    ("oracle_orders.order_lines", "quantity", "demand_planning.forecast_accuracy", "actual_units"),
+    ("oracle_orders.order_lines", "quantity", "demand_planning.forecast_accuracy", "abs_error_pct"),
+    ("demand_planning.forecasts", "forecast_units", "demand_planning.forecast_accuracy", "abs_error_pct"),
+    ("salesforce_crm.contacts", "contact_id", "gold_customer.customer_360", "customer_id"),
+    ("oracle_orders.sales_orders", "contact_id", "gold_customer.customer_360", "customer_id"),
+    ("oracle_orders.sales_orders", "order_id", "gold_customer.customer_360", "orders_12m"),
+    ("oracle_orders.sales_orders", "order_total", "gold_customer.customer_360", "net_sales_12m"),
+    ("oracle_orders.returns", "refund_amount", "gold_customer.customer_360", "net_sales_12m"),
+    ("oracle_orders.returns", "return_id", "gold_customer.customer_360", "return_rate"),
+    ("salesforce_crm.cases", "case_id", "gold_customer.customer_360", "open_cases"),
+    ("gold_customer.customer_360", "net_sales_12m", "gold_customer.customer_lifetime_value", "predicted_clv"),
+    ("gold_customer.customer_360", "return_rate", "gold_customer.customer_lifetime_value", "churn_risk"),
+    ("oracle_orders.invoices", "issued_on", "finance_ledger.gl_entries", "posted_on"),
+]]

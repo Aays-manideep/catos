@@ -141,6 +141,18 @@ def read_table_activity(table_id: int, user: User = Depends(current_user), ctx=D
     return ctx.service("activity").read(user, table_id)
 
 
+@router.get("/catalog/tables/{table_id}/column-lineage")
+def column_lineage(table_id: int, user: User = Depends(current_user), ctx=Depends(get_ctx)):
+    """Which columns each column comes from and feeds, as last read from Databricks."""
+    return ctx.service("column_lineage").get(user, table_id)
+
+
+@router.post("/catalog/tables/{table_id}/column-lineage")
+def read_column_lineage(table_id: int, user: User = Depends(current_user), ctx=Depends(get_ctx)):
+    """Read it again from Databricks (one query on the SQL warehouse, or one API call per column without one)."""
+    return ctx.service("column_lineage").read(user, table_id)
+
+
 @router.get("/lineage")
 def lineage(limit: int = Query(1000, ge=1, le=PAGE_MAX), offset: int = Query(0, ge=0),
             user: User = Depends(current_user), svc=Depends(_svc)):

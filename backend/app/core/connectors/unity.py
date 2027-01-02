@@ -179,6 +179,56 @@ class UnityCatalogConnector(BaseConnector):
         return {"writes": query("target_table_full_name", "source_table_full_name"),
                 "reads": query("source_table_full_name", "target_table_full_name"), "days": days}
 
+    def get_column_lineage(self, full_name: str, columns: list[str], days: int = 90) -> dict:
+        """
+        Column to column links into and out of one table: {edges: [{source_table, source_column, target_table,
+        target_column, last_seen}], days}. Two ways, like get_lineage:
+          1. With DATABRICKS_WAREHOUSE_ID: one query on system.access.column_lineage (needs SELECT on system.access).
+          2. Without a warehouse: the lineage REST API, one call per column (slower; needs only access to the tables).
+        """
+        if not self.warehouse_id:
+            return self._column_lineage_via_rest(full_name, columns)
+        days, limit = max(1, min(int(days), 365)), 2001
+        sql = (
+            "SELECT source_table_full_name, source_column_name, target_table_full_name, target_column_name, "
+            "CAST(MAX(event_time) AS STRING) AS last_seen "
+            "FROM system.access.column_lineage "
+            f"WHERE event_date >= date_sub(current_date(), {days}) "
+            "AND source_table_full_name IS NOT NULL AND source_column_name IS NOT NULL "
+            "AND target_table_full_name IS NOT NULL AND target_column_name IS NOT NULL "
+            "AND (source_table_full_name = :table OR target_table_full_name = :table) "
+            "GROUP BY source_table_full_name, source_column_name, target_table_full_name, target_column_name "
+            f"ORDER BY last_seen DESC LIMIT {limit}"
+        )
+        with self._errors("read column lineage from system.access.column_lineage"):
+            response = self.client.statement_execution.execute_statement(
+                statement=sql, warehouse_id=self.warehouse_id, wait_timeout="50s", parameters=sql_params(table=full_name))
+        state = _enum_value(getattr(response.status, "state", None))
+        if state != "SUCCEEDED":
+            error = getattr(getattr(response.status, "error", None), "message", None)
+            raise ConnectorError(f"The column lineage query did not finish ({state}): {error or 'no details'}")
+        rows = (response.result.data_array or []) if response.result else []
+        return {"edges": [{"source_table": r[0], "source_column": r[1], "target_table": r[2], "target_column": r[3],
+                           "last_seen": r[4]} for r in rows], "days": days}
+
+    def _column_lineage_via_rest(self, full_name: str, columns: list[str]) -> dict:
+        """GET /api/2.0/lineage-tracking/column-lineage for each column (at most 200)."""
+        edges: dict[tuple, dict] = {}
+        for column in columns[:200]:
+            with self._errors(f"read column lineage for '{full_name}.{column}' (REST API)"):
+                data = self.client.api_client.do("GET", "/api/2.0/lineage-tracking/column-lineage",
+                                                 body={"table_name": full_name, "column_name": column}) or {}
+            for direction in ("upstream_cols", "downstream_cols"):
+                for item in data.get(direction) or []:
+                    other = ".".join(p for p in (item.get("catalog_name"), item.get("schema_name"), item.get("table_name")) if p)
+                    if other.count(".") != 2 or not item.get("name"):
+                        continue        # a file path, or a table we may not see
+                    here, there = (full_name, column), (other, item["name"])
+                    src, tgt = (there, here) if direction == "upstream_cols" else (here, there)
+                    edges[(*src, *tgt)] = {"source_table": src[0], "source_column": src[1], "target_table": tgt[0],
+                                           "target_column": tgt[1], "last_seen": item.get("lineage_timestamp")}
+        return {"edges": list(edges.values()), "days": None, "truncated": len(columns) > 200}
+
     def get_tags(self, asset_id: str) -> dict[str, str]:
         """
         A table's Unity Catalog tags, from the Entity Tag Assignments API (no SQL warehouse needed).

@@ -12,6 +12,7 @@ import { DIMENSIONS, DimensionBars, dimensionLabel } from "../../ui/Dimensions";
 import { ScoreRing, TrendLine, band, pct } from "../../ui/Quality";
 import { errorText, useToast } from "../../ui/Toast";
 import { describeCheck, plainReason } from "./describe";
+import { OUTCOME, OutcomeBar, PassBar, RunBars, type Outcome } from "./CheckCharts";
 import { AddCheck, type ColumnChoice } from "./AddCheck";
 
 /** Starting runs, accepting and editing checks: one busy flag, a toast, then fresh data. */
@@ -52,7 +53,8 @@ export function QualityPanel({ tableId, columns = [] }: { tableId: number; colum
   const qc = useQueryClient();
   const wasRunning = useRef(false);
   const running = !!v?.runs.some(r => r.status === "running");
-  const [failingOnly, setFailingOnly] = useState(false);
+  const [only, setOnly] = useState<Outcome | null>(null);
+  const [order, setOrder] = useState<"dimension" | "worst">("dimension");
   useEffect(() => {
     if (wasRunning.current && !running)
       for (const k of ["dq-scores", "dq-overview", "dq-alerts", "dq-rollups", "dq-stats", "onboarding"]) qc.invalidateQueries({ queryKey: [k] });
@@ -69,9 +71,19 @@ export function QualityPanel({ tableId, columns = [] }: { tableId: number; colum
   const check = lastCheck(v);
   const results = new Map((check?.result?.checks ?? []).map(c => [c.name, c]));
   const canAct = v.can_manage && v.setup.ready && !busy;
-  const failing = (r: DqRule) => r.status === "active" && (results.get(r.name)?.rows ?? 0) > 0;
-  const shown = kept.filter(r => !failingOnly || failing(r));
-  const groups = DIMENSIONS.map(d => ({ ...d, rules: shown.filter(r => (r.dimension ?? "validity") === d.key) })).filter(g => g.rules.length);
+  const outcome = (r: DqRule): Outcome => {
+    const found = r.status === "active" ? results.get(r.name) : undefined;
+    return !found ? "none" : !found.rows ? "passed" : r.criticality === "warn" ? "warning" : "failing";
+  };
+  const counts: Record<Outcome, number> = { failing: 0, warning: 0, passed: 0, none: 0 };
+  for (const r of kept) counts[outcome(r)]++;
+  const picked = only && counts[only] ? only : null;
+  const shown = kept.filter(r => !picked || outcome(r) === picked);
+  const rank: Record<Outcome, number> = { failing: 0, warning: 1, passed: 2, none: 3 };
+  const size = (r: DqRule) => results.get(r.name)?.scope === "table" ? Infinity : results.get(r.name)?.rows ?? 0;
+  const worst = [...shown].sort((x, y) => rank[outcome(x)] - rank[outcome(y)] || (size(x) === size(y) ? 0 : size(y) > size(x) ? 1 : -1));
+  const groups = order === "worst" ? [{ key: "all", label: "", question: "", rules: worst }]
+    : DIMENSIONS.map(d => ({ key: d.key as string, label: d.label, question: d.question, rules: worst.filter(r => (r.dimension ?? "validity") === d.key) })).filter(g => g.rules.length);
 
   return (
     <div className="flex flex-col gap-5">
@@ -140,7 +152,7 @@ export function QualityPanel({ tableId, columns = [] }: { tableId: number; colum
         {going && <Running run={going} checks={on.length} />}
         {!going && latest?.status === "failed" && (
           <div className="mx-5 mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-[13px] text-red-900" role="status">
-            <b>The last {latest.kind === "profile" ? "suggestion run" : "check run"} failed</b> ({ago(latest.finished_at)}).{" "}
+            <b>{latest.kind === "profile" ? "The last suggestion run" : latest.kind === "collect" ? "Getting the pipeline results" : "The last check run"} failed</b> ({ago(latest.finished_at)}).{" "}
             {plainReason(latest.message)
               ? <>{plainReason(latest.message)}
                   <details className="mt-1.5"><summary className="cursor-pointer text-[12.5px] font-medium">Databricks' message</summary>
@@ -186,26 +198,35 @@ export function QualityPanel({ tableId, columns = [] }: { tableId: number; colum
       <section className="card overflow-hidden" aria-labelledby="dq-checks">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <h2 id="dq-checks" className="m-0 text-base font-semibold">Checks{kept.length > 0 && ` (${on.length} of ${kept.length} on)`}</h2>
-          {check && kept.length > 0 && (
-            <span className="flex items-center gap-2.5 text-[13px] text-slate-700">
-              <span aria-hidden="true">Show only failing ({kept.filter(failing).length})</span>
-              <Toggle on={failingOnly} label={`Show only failing (${kept.filter(failing).length})`} onChange={setFailingOnly} /></span>)}
+          {check && kept.length > 1 && (
+            <label className="flex items-center gap-2 text-[13px] text-slate-700">Order
+              <select className="input h-9 w-auto py-0 text-[13px]" value={order} onChange={e => setOrder(e.target.value as "dimension" | "worst")}>
+                <option value="dimension">By dimension</option><option value="worst">Worst first</option></select></label>)}
         </div>
+        {check && kept.length > 0 && (
+          <div className="grid gap-x-10 gap-y-6 border-b border-slate-100 px-5 py-5 md:grid-cols-2">
+            <div className="min-w-0"><h3 className="m-0 mb-3 text-[13px] font-semibold text-slate-700">Checks in the last run</h3>
+              <OutcomeBar counts={counts} picked={picked} onPick={setOnly} /></div>
+            <div className="min-w-0"><h3 className="m-0 mb-3 text-[13px] font-semibold text-slate-700">Rows with a problem, run by run</h3>
+              <RunBars label="Rows with a problem in each check run" empty="No runs yet."
+                runs={v.runs.filter(r => r.kind === "check" && r.status === "success").map(r => ({ id: r.id, at: r.finished_at, rows: r.rows_checked ?? 0, failed: r.rows_failed ?? 0, warned: r.rows_warned ?? 0 }))} /></div>
+          </div>)}
         {!kept.length ? (
           <Empty title="No checks turned on">{suggested.length ? "Accept the suggestions above to start." : v.can_manage ? "Choose Suggest checks and DQX will propose some from the data." : "Nobody has set up checks for this table yet."}</Empty>
-        ) : !groups.length ? (
-          <Empty title="Nothing failing">Every check passed in the last run.</Empty>
         ) : groups.map(g => (
           <div key={g.key}>
-            <h3 className="m-0 flex items-baseline gap-2 border-b border-slate-100 bg-slate-50 px-5 py-2 text-[13px] font-semibold text-slate-700">
-              {g.label}<span className="font-normal text-muted">{g.question} · {pl(g.rules.length, "check")}</span></h3>
+            {g.label && <h3 className="m-0 flex items-baseline gap-2 border-b border-slate-100 bg-slate-50 px-5 py-2 text-[13px] font-semibold text-slate-700">
+              <span className="shrink-0">{g.label}</span><span className="font-normal text-muted">{g.question} · {pl(g.rules.length, "check")}</span></h3>}
             <ul className="m-0 list-none divide-y divide-slate-100 p-0">
-              {g.rules.map(r => <CheckRow key={r.id} rule={r} result={results.get(r.name)} checkedOn={!!check} canManage={v.can_manage} busy={busy} act={run} />)}
+              {g.rules.map(r => <CheckRow key={r.id} rule={r} result={results.get(r.name)} outcome={outcome(r)} rows={check?.rows_checked ?? 0} checkedOn={!!check} canManage={v.can_manage} busy={busy} act={run} />)}
             </ul>
           </div>
         ))}
       </section>
 
+      {v.pipeline && (v.pipeline.results_table || v.pipeline.runs.length > 0) && (
+        <PipelineResults view={v} busy={busy || !v.setup.ready || going?.kind === "collect"} onSetUp={() => setInMotion(true)}
+          onCollect={() => run(() => post(`/api/dq/tables/${tableId}/pipeline/collect`), "Getting the pipeline's results. They appear here when it's done.")} />)}
       {check && <ErrorRecords view={v} run={check} busy={busy} act={run} tableId={tableId} />}
       {v.runs.length > 0 && <History runs={v.runs} />}
     </div>
@@ -218,7 +239,24 @@ const when = (ts: string) => new Date(ts).toLocaleString(undefined, { weekday: "
 function InMotion({ open, onClose, tableId }: { open: boolean; onClose: () => void; tableId: number }) {
   const q = useQuery({ queryKey: ["dq-pipeline", tableId], queryFn: () => api<DqPipeline>(`/api/dq/tables/${tableId}/pipeline`), enabled: open });
   const toast = useToast();
+  const qc = useQueryClient();
   const p = q.data;
+  const [results, setResults] = useState<string | null>(null);      // null = as saved
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => { if (open) { setResults(null); setError(""); } }, [open]);
+  const target = results ?? p?.results_table ?? "";
+  const changed = target.trim() !== (p?.results_table ?? "");
+  const save = async () => {
+    setSaving(true); setError("");
+    try {
+      qc.setQueryData(["dq-pipeline", tableId], await put<DqPipeline>(`/api/dq/tables/${tableId}/pipeline`, { results_table: target.trim() || null }));
+      setResults(null);
+      qc.invalidateQueries({ queryKey: ["dq", tableId] });
+      toast(target.trim() ? "Saved. The code below now sends its results there." : "Saved. The code below no longer saves results.");
+    } catch (e) { setError(errorText(e)); }
+    finally { setSaving(false); }
+  };
   const copy = async () => {
     try { await navigator.clipboard.writeText(p?.snippet ?? ""); toast("Code copied."); }
     catch { toast("Couldn't copy. Select the code and copy it by hand.", true); }
@@ -239,17 +277,64 @@ function InMotion({ open, onClose, tableId }: { open: boolean; onClose: () => vo
             </>}>
       {q.error ? <p role="alert" className="m-0 text-[13px] text-red-800">{q.error.message}</p>
         : !p ? <p role="status" className="hint m-0">Loading the checks…</p> : <>
-        <ol className="m-0 flex flex-col gap-1.5 pl-5 text-[13.5px] leading-relaxed text-slate-700">
+        <ol className="m-0 flex list-decimal flex-col gap-1.5 pl-5 text-[13.5px] leading-relaxed text-slate-700">
           <li>Copy the code into the notebook or job that writes <span className="mono text-[12.5px]">{p.table}</span>, after the step that builds <span className="mono">df</span>.</li>
-          <li>Point the two <span className="mono">saveAsTable</span> lines at your real target and quarantine tables.</li>
+          <li>Choose the results table below, so each run's result shows in CatOS. Save it before you copy the code.</li>
+          <li>Set <span className="mono">QUARANTINE</span> to the table that takes the failing rows, and <span className="mono">PIPELINE</span> to your pipeline's name.</li>
           <li>When the checks change in CatOS, copy the code again: it carries {pl(p.count, "check")} as they are today.</li>
         </ol>
+        <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3.5">
+          <label className="label" htmlFor="pipe-results">Results table in Databricks</label>
+          {p.can_manage ? <div className="mt-1.5 flex flex-wrap gap-2">
+            <input id="pipe-results" className="input mono min-w-[240px] flex-1" value={target} onChange={e => setResults(e.target.value)} placeholder="catalog.schema.table" spellCheck={false} aria-describedby="pipe-hint" />
+            <button type="button" className="btn btn-secondary" disabled={saving || !changed} onClick={save}>{saving ? "Saving…" : "Save"}</button></div>
+            : <p id="pipe-results" className="mono m-0 mt-1 text-[13px]">{p.results_table || "Not set"}</p>}
+          <p id="pipe-hint" className="hint m-0 mt-1.5">Each pipeline run adds one line here: the time and how many rows broke each check, no data values. CatOS reads it with the next check run, or when you choose Get results. Use a schema meant for this, never a source one.</p>
+          {error && <p role="alert" className="m-0 mt-2 text-[13px] text-red-800">{error}</p>}
+        </div>
         {p.skipped.length > 0 && <p className="m-0 rounded-xl bg-amber-50 px-4 py-3 text-[13px] text-amber-900">
-          {pl(p.skipped.length, "check")} against another table {p.skipped.length === 1 ? "isn't" : "aren't"} included: {p.skipped.join(", ")}. They run only from CatOS (Check at rest).</p>}
+          {pl(p.skipped.length, "check")} against another table {p.skipped.length === 1 ? "isn't" : "aren't"} included: {p.skipped.join(", ")}. {p.skipped.length === 1 ? "It runs" : "They run"} only from CatOS (Check at rest).</p>}
         {p.count === 0 ? <p className="m-0 text-[13px] text-slate-700">No checks can run in a pipeline yet. Turn on checks of this table first.</p>
           : <pre className="m-0 max-h-[360px] overflow-auto rounded-xl bg-[#1B222D] p-4 text-[12px] leading-relaxed text-[#DCE3EC]"><code>{p.snippet}</code></pre>}
       </>}
     </Drawer>
+  );
+}
+
+/** What the checks found inside the pipeline that writes this table. It's kept apart from the table's own score. */
+function PipelineResults({ view, busy, onCollect, onSetUp }: { view: DqTableView; busy: boolean; onCollect: () => void; onSetUp: () => void }) {
+  const runs = view.pipeline?.runs ?? [];
+  const last = runs[0];
+  const words = new Map(view.rules.map(r => [r.name, describeCheck(r.check)]));
+  const broke = (last?.checks ?? []).filter(c => c.rows > 0).sort((x, y) => y.rows - x.rows);
+  return (
+    <section className="card overflow-hidden" aria-labelledby="dq-motion">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+        <div className="min-w-0">
+          <h2 id="dq-motion" className="m-0 text-base font-semibold">In motion</h2>
+          <p className="hint m-0 mt-0.5">What the checks found inside the pipeline that writes this table. It doesn't change the score above.</p>
+        </div>
+        {view.can_manage && <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-secondary" onClick={onSetUp}><Icon.settings size={15} />Set up</button>
+          {view.pipeline?.results_table && <button type="button" className="btn btn-outline" disabled={busy} onClick={onCollect}><Icon.history size={15} />Get results</button>}
+        </div>}
+      </div>
+      {!last ? (
+        <p className="m-0 px-5 py-4 text-[13.5px] text-slate-700">No pipeline results yet. They're read from <span className="mono text-[12.5px]">{view.pipeline?.results_table}</span> once the pipeline has run with the code from Check in motion.</p>
+      ) : (
+        <div className="grid gap-x-10 gap-y-6 px-5 py-5 md:grid-cols-2">
+          <div className="min-w-0"><h3 className="m-0 mb-3 text-[13px] font-semibold text-slate-700">Rows with a problem, pipeline run by run</h3>
+            <RunBars label="Rows with a problem in each pipeline run" empty="No runs yet."
+              runs={runs.map(r => ({ id: r.id, at: r.finished_at, rows: r.rows_checked, failed: r.rows_failed, warned: r.rows_warned }))} /></div>
+          <div className="min-w-0"><h3 className="m-0 mb-3 text-[13px] font-semibold text-slate-700">Last pipeline run{last.started_by ? `: ${last.started_by}` : ""}</h3>
+            {!broke.length ? <p className="m-0 text-[13.5px] text-slate-800">All {pl(last.rows_checked, "row")} passed every check.</p>
+              : <ul className="m-0 flex list-none flex-col gap-3 p-0">{broke.slice(0, 5).map(c => (
+                <li key={c.name} className="min-w-0 text-[13px]"><span className="block truncate text-slate-900" title={words.get(c.name) ?? c.name}>{words.get(c.name) ?? c.name}</span>
+                  <PassBar rows={last.rows_checked} broke={c.rows} outcome={c.criticality === "warn" ? "warning" : "failing"} />
+                  <span className="text-xs text-slate-700">{pl(c.rows, "row")} {c.criticality === "warn" ? "raised this warning" : "broke it"}</span></li>))}
+                {broke.length > 5 && <li className="hint">and {pl(broke.length - 5, "more check")}</li>}</ul>}</div>
+        </div>)}
+    </section>
   );
 }
 
@@ -372,7 +457,7 @@ function Running({ run, checks }: { run: DqRun; checks: number }) {
   return (
     <div className="mx-5 mb-5 flex flex-wrap items-center gap-3 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-[13px] text-sky-900" role="status">
       <span aria-hidden="true" className="dq-pulse h-2.5 w-2.5 rounded-full bg-sky-600" />
-      <span className="flex-1"><b>{run.kind === "profile" ? "DQX is looking at the data to suggest checks" : `DQX is running ${pl(checks, "check")}`}</b>
+      <span className="flex-1"><b>{run.kind === "profile" ? "DQX is looking at the data to suggest checks" : run.kind === "collect" ? "Getting the pipeline's results from Databricks" : `DQX is running ${pl(checks, "check")}`}</b>
         {" "}· started {ago(run.started_at)}. This usually takes a few minutes; the page updates by itself.</span>
       {run.run_url && <a href={run.run_url} target="_blank" rel="noreferrer">Open in Databricks</a>}
     </div>
@@ -399,8 +484,8 @@ function CheckText({ rule, children }: { rule: DqRule; children?: ReactNode }) {
 const Level = ({ value }: { value: string }) =>
   <span className={`tag ${value === "warn" ? "bg-amber-50 text-amber-900" : "bg-slate-100 text-slate-700"}`}>{value === "warn" ? "Warning" : "Error"}</span>;
 
-function CheckRow({ rule, result, checkedOn, canManage, busy, act }: {
-  rule: DqRule; result?: DqCheckResult; checkedOn: boolean; canManage: boolean; busy: boolean;
+function CheckRow({ rule, result, outcome, rows, checkedOn, canManage, busy, act }: {
+  rule: DqRule; result?: DqCheckResult; outcome: Outcome; rows: number; checkedOn: boolean; canManage: boolean; busy: boolean;
   act: (fn: () => Promise<unknown>, done?: string) => Promise<void>;
 }) {
   const [editing, setEditing] = useState(false);
@@ -422,13 +507,12 @@ function CheckRow({ rule, result, checkedOn, canManage, busy, act }: {
         <CheckText rule={rule}>
           {active && result && result.rows > 0 && result.example && result.example !== describeCheck(rule.check) && <p className="clamp-2 m-0 mt-1.5 text-xs text-slate-600">{result.scope === "table" ? "" : "e.g. "}{result.example}</p>}
         </CheckText>
-        <div className="flex min-w-[120px] flex-col items-end text-right text-[13px]">
+        <div className="w-full text-[13px] sm:w-[230px]">
           {!active ? <span className="text-muted">Off</span>
             : !result ? <span className="text-muted">{checkedOn ? "Not in the last run" : "Not run yet"}</span>
-            : result.rows === 0 ? <span className="flex items-center gap-1 font-medium text-green-800"><Icon.check size={14} />Passed</span>
-            : result.scope === "table" ? <span className={`font-semibold ${rule.criticality === "warn" ? "text-amber-900" : "text-red-800"}`}>Didn't match</span>
-            : <span className={`font-semibold ${rule.criticality === "warn" ? "text-amber-900" : "text-red-800"}`}>{pl(result.rows, "row")}</span>}
-          {active && result && result.rows > 0 && <span className="text-xs text-muted">{result.scope === "table" ? "whole table" : "broke it"}</span>}
+            : result.scope === "table" ? <span className="flex items-center gap-1.5 font-semibold" style={{ color: OUTCOME[outcome].text }}>{result.rows ? "Didn't match" : <><Icon.check size={14} />Matched</>}<span className="font-normal text-muted">whole table</span></span>
+            : <><PassBar rows={rows} broke={result.rows} outcome={outcome} />
+              <span className="mt-1 flex items-center gap-1 text-xs" style={{ color: OUTCOME[outcome].text }}>{result.rows ? `${pl(result.rows, "row")} broke it` : <><Icon.check size={13} />Every row passes</>}</span></>}
         </div>
         {canManage && <div className="flex items-center gap-1.5">
           <Toggle on={active} label={`${rule.name} on`} disabled={busy}
@@ -477,7 +561,7 @@ function History({ runs }: { runs: DqRun[] }) {
           <tbody>{runs.slice(0, 10).map(r => (
             <tr key={r.id}>
               <td className="whitespace-nowrap text-muted">{ago(r.started_at)}</td>
-              <td>{r.kind === "profile" ? "Suggest checks" : "Check at rest"}<div className="text-xs text-muted">{r.started_by}</div></td>
+              <td>{r.kind === "profile" ? "Suggest checks" : r.kind === "collect" ? "Get pipeline results" : "Check at rest"}<div className="text-xs text-muted">{r.started_by}</div></td>
               <td className="text-[13px]">{r.status !== "success" ? (r.status === "failed" ? <span className="clamp-2 text-red-800" title={r.message ?? undefined}>{plainReason(r.message) || r.message}</span> : "—")
                 : r.kind === "profile" ? r.message : r.score !== null ? <><b>{pct(r.score)}</b> of {(r.rows_checked ?? 0).toLocaleString()} rows pass</> : r.message}</td>
               <td><RunStatusPill status={r.status} /></td>

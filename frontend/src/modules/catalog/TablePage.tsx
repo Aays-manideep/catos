@@ -17,6 +17,7 @@ import { Empty, ReviewPill, RunStatusPill } from "../../ui/bits";
 import { Icon } from "../../ui/Icons";
 import { errorText, useToast } from "../../ui/Toast";
 import { EditTableDialog } from "./EditTableDialog";
+import { ColumnLineageCard } from "./ColumnLineage";
 import { LineageCard } from "./LineageGraph";
 
 // Panel 10 of the sketch: columns, lineage, transformation, usage (plus quality and the table's history)
@@ -117,7 +118,7 @@ export function TablePage() {
       <div className="flex flex-wrap items-start gap-5">
         <div className="min-w-0 flex-[2_1_600px]">
           {tab === "Columns" && <ColumnsCard t={t} profile={profile} />}
-          {tab === "Lineage" && <LineageCard t={t} upstream={upstream} downstream={downstream} wide />}
+          {tab === "Lineage" && <div className="flex flex-col gap-5"><LineageCard t={t} upstream={upstream} downstream={downstream} wide />{t.asset_type !== "report" && <ColumnLineageCard t={t} wide />}</div>}
           {tab === "Quality" && (dqOn && canCheck ? <QualityPanel tableId={t.id} columns={t.columns.map(c => ({ name: c.column_name, type: c.data_type }))} /> : <QualityCard why={why} />)}
           {tab === "Transformation" && <UsagePanel t={t} side="writes" />}
           {tab === "Usage" && <UsagePanel t={t} side="reads" />}

@@ -95,6 +95,63 @@ def plain_reason(message: str) -> str:
             return text
     return ""
 
+
+def pipeline_code(table: str, quarantine: str, results: str, checks: list[dict]) -> str:
+    """Python for the pipeline that writes `table`: apply the checks, split the rows, save the counts for CatOS."""
+    text = json.dumps(checks, indent=2)
+    literal = repr(text) if "'''" in text else f"r'''{text}'''"
+    return f"""# DQ in motion: CatOS's checks for {table}, applied while the pipeline writes.
+# Good rows go to the table, failing rows to the quarantine table, and the counts to CatOS.
+# A row that only raises a warning goes to both: it is kept, and noted.
+import json, uuid
+from datetime import datetime, timezone
+from databricks.sdk import WorkspaceClient
+from databricks.labs.dqx.engine import DQEngine
+from pyspark.sql import functions as F
+
+TABLE = "{table}"
+QUARANTINE = "{quarantine}"
+RESULTS = "{results}"      # CatOS reads the result of each run from here; empty = don't save it
+PIPELINE = "my pipeline"   # the name CatOS shows
+CHECKS = json.loads({literal})   # from CatOS; copy again after changing checks
+dq = DQEngine(WorkspaceClient())
+
+
+def check_and_write(df, batch_id=None):
+    checked = dq.apply_checks_by_metadata(df, CHECKS)
+    dq.get_valid(checked).write.mode("append").saveAsTable(TABLE)
+    dq.get_invalid(checked).write.mode("append").saveAsTable(QUARANTINE)
+    try:
+        report(checked)
+    except Exception as exc:      # a problem with the report never stops the pipeline
+        print(f"Couldn't save the result for CatOS: {{exc}}")
+
+
+def report(checked):
+    # counts only: no data values are saved
+    if not RESULTS:
+        return
+    err = next((c for c in ("_errors", "_error") if c in checked.columns), None)
+    warn = next((c for c in ("_warnings", "_warning") if c in checked.columns), None)
+    bad = lambda c: F.coalesce(F.size(F.col(c)) > 0, F.lit(False)) if c else F.lit(False)
+    hits = lambda c, name: F.exists(F.col(c), lambda e: e["name"] == name) if c else F.lit(False)
+    count = lambda cond: F.sum(F.when(cond, 1).otherwise(0))
+    n = checked.agg(F.count(F.lit(1)).alias("rows"), count(bad(err)).alias("failed"), count(bad(warn)).alias("warned"),
+                    *[count(hits(warn if c["criticality"] == "warn" else err, c["name"])).alias(f"c{{i}}")
+                      for i, c in enumerate(CHECKS)]).first()
+    result = {{"pipeline": PIPELINE, "rows": n["rows"] or 0, "rows_failed": n["failed"] or 0, "rows_warned": n["warned"] or 0,
+              "checks": [{{"name": c["name"], "criticality": c["criticality"], "rows": n[f"c{{i}}"] or 0}} for i, c in enumerate(CHECKS)]}}
+    row = [(str(uuid.uuid4()), TABLE, datetime.now(timezone.utc), json.dumps(result))]
+    spark.createDataFrame(row, "run_key string, table_name string, finished_at timestamp, result string") \\
+         .write.mode("append").saveAsTable(RESULTS)
+
+
+# df = the rows your pipeline is about to write
+check_and_write(df)
+# streaming instead:  df.writeStream.foreachBatch(check_and_write).option("checkpointLocation", "...").start()
+"""
+
+
 class DqService:
     audit = staticmethod(no_audit)     # build_context points this at the shared audit log
 
@@ -147,6 +204,7 @@ class DqService:
             "can_manage": manage,
             "schedule": self.repo.schedule(*key),
             "error_records": self.repo.options(*key),
+            "pipeline": self._pipeline_view(key),
             "stats": self.repo.stats(*key),
             "profile": {**last_profile["result"]["profile"], "profiled_at": last_profile["finished_at"]} if last_profile else None,
             "setup": self._setup(table["source_type"]),
@@ -157,6 +215,13 @@ class DqService:
             "history": [r["score"] for r in runs if r["kind"] == "check" and r["status"] == "success"
                         and r["score"] is not None][:8][::-1],
         }
+
+    def _pipeline_view(self, key: tuple[int, str]) -> dict:
+        """What the checks found inside the pipeline that writes this table: the last runs, newest first."""
+        runs = self.repo.pipeline_runs(*key)
+        return {"results_table": self.repo.options(*key)["results_table"],
+                "runs": [{k: r[k] for k in ("id", "finished_at", "started_by", "rows_checked", "rows_failed", "rows_warned",
+                                            "score")} | {"checks": (r.get("result") or {}).get("checks") or []} for r in runs]}
 
     @staticmethod
     def _dimension_view(run: Optional[dict], rules: list[dict]) -> list[dict]:
@@ -258,7 +323,7 @@ class DqService:
             by_dim.setdefault(r.get("dimension") or dimensions.infer(r["check"]), []).append(i)
         opts = self.repo.options(source_id, full_name)
         extra = {"samples": SAMPLE_ROWS if opts["keep_samples"] else 0, "show_text": opts["show_text"],
-                 "quarantine": opts["quarantine_table"] or ""}
+                 "quarantine": opts["quarantine_table"] or "", **self._pipeline_extra(source_id, full_name, opts)}
         external_id, url = self._runner(source_type).start("check", full_name, checks, by_dim, extra)
         return self.repo.create_run(source_id, full_name, "check", external_id, url, by)
 
@@ -267,19 +332,16 @@ class DqService:
     def set_options(self, user: User, table_id: int, body: dict) -> dict:
         """What the next check runs keep of the failing rows: a sample shown in CatOS (text masked unless switched
         on) and, optionally, every failing row written to a table in Databricks."""
-        import re
         table = self._table(user, table_id)
         self._require_manage(user, table)
         key = (table["source_system_id"], table["full_name"])
         before = self.repo.options(*key)
-        target = (body.get("quarantine_table") or "").strip() or None
-        if target:
-            if not re.fullmatch(rf"{_PART}\.{_PART}\.{_PART}", target):
-                raise BadRequest("Write the table for failing rows as catalog.schema.table, using letters, digits and _ only.")
-            if target.lower() == table["full_name"].lower():
-                raise BadRequest("Failing rows can't go into the table being checked. Pick another table name.")
+        target = self._table_name(body.get("quarantine_table"), "failing rows")
+        if target and target.lower() == table["full_name"].lower():
+            raise BadRequest("Failing rows can't go into the table being checked. Pick another table name.")
         new = {"keep_samples": bool(body.get("keep_samples", before["keep_samples"])),
-               "show_text": bool(body.get("show_text", before["show_text"])), "quarantine_table": target}
+               "show_text": bool(body.get("show_text", before["show_text"])), "quarantine_table": target,
+               "results_table": before["results_table"]}
         if new["show_text"] and not new["keep_samples"]:
             new["show_text"] = False
         saved = self.repo.set_options(*key, new, user.email)
@@ -289,33 +351,88 @@ class DqService:
         return saved
 
     # ------------------------------------------------------------ DQ in motion
+    def _pipeline_extra(self, source_id: int, full_name: str, opts: dict) -> dict:
+        """Which pipeline results a run should bring back: the results table, and the newest one CatOS has."""
+        if not opts.get("results_table"):
+            return {}
+        last = self.repo.pipeline_runs(source_id, full_name, 1)
+        return {"results_table": opts["results_table"], "results_since": last[0]["finished_at"] if last else ""}
+
     def pipeline(self, user: User, table_id: int) -> dict:
         """The table's active checks as DQX metadata, plus code that applies them inside a pipeline while data is
-        written (valid rows on, failing rows to a quarantine table). Checks against another table are CatOS's own
-        and run only from CatOS, so they're listed apart."""
+        written (valid rows on, failing rows to a quarantine table, the counts to the results table CatOS reads).
+        Checks against another table are CatOS's own and run only from CatOS, so they're listed apart."""
         table = self._table(user, table_id)
-        active = [r for r in self.repo.rules(table["source_system_id"], table["full_name"]) if r["status"] == "active"]
+        key = (table["source_system_id"], table["full_name"])
+        active = [r for r in self.repo.rules(*key) if r["status"] == "active"]
         usable = [r for r in active if (r["check"].get("check") or {}).get("function") not in CATOS_FUNCTIONS]
         checks = [{**r["check"], "name": r["name"], "criticality": r["criticality"]} for r in usable]
-        text = json.dumps(checks, indent=2)
-        short = table["full_name"].split(".")[-1]
-        snippet = "\n".join([
-            f"# DQ in motion: CatOS's checks for {table['full_name']}, applied while the pipeline writes.",
-            "# Valid rows go on; failing rows land in a quarantine table with the reasons in _errors / _warnings.",
-            "import json",
-            "from databricks.sdk import WorkspaceClient",
-            "from databricks.labs.dqx.engine import DQEngine",
-            "",
-            f"checks = json.loads(r\'\'\'{text}\'\'\')   # exported from CatOS; export again after changing checks",
-            "dq = DQEngine(WorkspaceClient())",
-            "",
-            "# df = the batch or stream your pipeline is about to write",
-            "valid, invalid = dq.apply_checks_by_metadata_and_split(df, checks)",
-            f"valid.write.mode(\"append\").saveAsTable(\"{table['full_name']}\")",
-            f"invalid.write.mode(\"append\").saveAsTable(\"{table['full_name'].rsplit('.', 1)[0]}.{short}_quarantine\")",
-        ])
-        return {"table": table["full_name"], "checks": checks, "count": len(checks), "snippet": snippet,
+        opts = self.repo.options(*key)
+        quarantine = opts["quarantine_table"] or f"{table['full_name']}_quarantine"
+        return {"table": table["full_name"], "checks": checks, "count": len(checks),
+                "results_table": opts["results_table"], "can_manage": can(user, "dq.manage", self._products(table)),
+                "snippet": pipeline_code(table["full_name"], quarantine, opts["results_table"] or "", checks),
                 "skipped": [r["name"] for r in active if r not in usable]}
+
+    @atomic
+    def set_results_table(self, user: User, table_id: int, name: Optional[str]) -> dict:
+        """Where this table's pipeline saves each run's result for CatOS to pick up (empty = nowhere)."""
+        table = self._table(user, table_id)
+        self._require_manage(user, table)
+        key = (table["source_system_id"], table["full_name"])
+        before = self.repo.options(*key)
+        target = self._table_name(name, "pipeline results")
+        if target and target.lower() in (table["full_name"].lower(), (before["quarantine_table"] or "").lower()):
+            raise BadRequest("Pipeline results need a table of their own. Pick another name.")
+        if target != before["results_table"]:
+            self.repo.set_options(*key, {**before, "results_table": target}, user.email)
+            self.audit(user, "dq.pipeline_results", "table", table_id, table["full_name"],
+                       {"from": before["results_table"] or "nowhere", "to": target or "nowhere"})
+        return self.pipeline(user, table_id)
+
+    @staticmethod
+    def _table_name(name: Optional[str], what: str) -> Optional[str]:
+        import re
+        target = (name or "").strip() or None
+        if target and not re.fullmatch(rf"{_PART}\.{_PART}\.{_PART}", target):
+            raise BadRequest(f"Write the table for {what} as catalog.schema.table, using letters, digits and _ only.")
+        return target
+
+    def collect(self, user: User, table_id: int) -> dict:
+        """Pick up the results this table's pipeline has saved since last time (one short Databricks run)."""
+        table = self._table(user, table_id)
+        self._require_manage(user, table)
+        key = (table["source_system_id"], table["full_name"])
+        opts = self.repo.options(*key)
+        if not opts["results_table"]:
+            raise BadRequest("Say where the pipeline saves its results first, under Check in motion.")
+        if self.repo.running(*key, "collect"):
+            raise BadRequest("CatOS is already getting this table's pipeline results.")
+        active = [{"name": r["name"], "criticality": r["criticality"]} for r in self.repo.rules(*key) if r["status"] == "active"
+                  and (r["check"].get("check") or {}).get("function") not in CATOS_FUNCTIONS]
+        external_id, url = self._runner(table["source_type"]).start(
+            "collect", table["full_name"], active, None, self._pipeline_extra(*key, opts))
+        return self.repo.create_run(*key, "collect", external_id, url, user.email)
+
+    def _keep_pipeline_runs(self, run: dict, found) -> int:
+        """Save the pipeline results a run brought back. Each one is checked first: it was written outside CatOS."""
+        kept = 0
+        for item in (found or [])[:50] if isinstance(found, list) else []:
+            try:
+                result, at = item["result"], datetime.fromisoformat(str(item["finished_at"]).replace("Z", "+00:00"))
+                at = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+                result = json.loads(result) if isinstance(result, str) else result
+                rows = max(0, int(result.get("rows") or 0))
+                clean = {"rows": rows, "rows_failed": min(max(0, int(result.get("rows_failed") or 0)), rows),
+                         "rows_warned": min(max(0, int(result.get("rows_warned") or 0)), rows),
+                         "checks": [{"name": str(c["name"])[:255], "criticality": "warn" if c.get("criticality") == "warn" else "error",
+                                     "rows": min(max(0, int(c.get("rows") or 0)), rows)} for c in (result.get("checks") or [])[:200]]}
+                by = str(result.get("pipeline") or "pipeline")[:200]
+                kept += self.repo.add_pipeline_run(run["source_system_id"], run["table_full_name"], str(item["run_key"])[:200],
+                                                   at.isoformat(timespec="seconds"), by, self._scored(run, clean))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                log.warning("Skipped a pipeline result for %s that CatOS can't read: %s", run["table_full_name"], exc)
+        return kept
 
     # ------------------------------------------------------------ schedules
     @atomic
@@ -887,6 +1004,10 @@ class DqService:
     def _finish(self, run: dict, result: dict, url: Optional[str]) -> dict:
         if isinstance(result.get("details"), dict):          # every DQX run also reports size and freshness
             self.repo.save_stats(run["source_system_id"], run["table_full_name"], result["details"])
+        found = self._keep_pipeline_runs(run, result.get("pipeline_runs"))      # check runs bring them along too
+        if run["kind"] == "collect":
+            msg = (f"{found} new pipeline run{'s' if found != 1 else ''}." if found else "No new pipeline runs since last time.")
+            return self.repo.finish_run(run["id"], "success", msg, result={"found": found}, run_url=url)
         if run["kind"] == "details":
             saved = 0
             for t in result.get("tables") or []:
@@ -906,10 +1027,22 @@ class DqService:
             profile = result.get("profile") if isinstance(result.get("profile"), dict) else None
             return self.repo.finish_run(run["id"], "success", msg, result={"suggested": added,
                                         "columns_profiled": result.get("columns_profiled"), "profile": profile}, run_url=url)
+        values = self._scored(run, result)
+        kept = values.pop("result")
+        samples = self._samples(result.get("samples"))
+        if samples:
+            kept["samples"] = samples
+        if isinstance(result.get("quarantine"), dict):
+            qr = result["quarantine"]
+            kept["quarantine"] = {"table": str(qr.get("table") or "")[:300], "rows": int(qr.get("rows") or 0) if qr.get("rows") is not None else None,
+                                  "error": str(qr["error"])[:300] if qr.get("error") else None}
+        msg = "The table is empty." if not values["rows_checked"] else None
+        return self.repo.finish_run(run["id"], "success", msg, run_url=url, result=kept, **values)
+
+    def _scored(self, run: dict, result: dict) -> dict:
+        """Row counts per check -> the run's score, and each check and dimension with its counts."""
         rows = int(result.get("rows") or 0)
         failed = int(result.get("rows_failed") or 0)
-        warned = int(result.get("rows_warned") or 0)
-        score = round(100.0 * (rows - failed) / rows, 2) if rows else None
         checks = [{"name": c.get("name"), "criticality": c.get("criticality"), "rows": int(c.get("rows") or 0),
                    "columns": c.get("columns") or [], "example": c.get("example"),
                    **({"scope": "table"} if c.get("scope") == "table" else {})} for c in result.get("checks") or []]
@@ -919,17 +1052,9 @@ class DqService:
         for c in checks:
             c["dimension"] = dim_of.get(c["name"]) or "validity"
         exact = result.get("dimensions") if isinstance(result.get("dimensions"), dict) else None
-        msg = "The table is empty." if not rows else None
-        kept = {"checks": checks, "dimensions": dimensions.scores(rows, checks, exact)}
-        samples = self._samples(result.get("samples"))
-        if samples:
-            kept["samples"] = samples
-        if isinstance(result.get("quarantine"), dict):
-            qr = result["quarantine"]
-            kept["quarantine"] = {"table": str(qr.get("table") or "")[:300], "rows": int(qr.get("rows") or 0) if qr.get("rows") is not None else None,
-                                  "error": str(qr["error"])[:300] if qr.get("error") else None}
-        return self.repo.finish_run(run["id"], "success", msg, rows_checked=rows, rows_failed=failed,
-                                    rows_warned=warned, score=score, run_url=url, result=kept)
+        return {"rows_checked": rows, "rows_failed": failed, "rows_warned": int(result.get("rows_warned") or 0),
+                "score": round(100.0 * (rows - failed) / rows, 2) if rows else None,
+                "result": {"checks": checks, "dimensions": dimensions.scores(rows, checks, exact)}}
 
     @staticmethod
     def _samples(raw) -> Optional[dict]:

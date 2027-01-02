@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useSession } from "../../app/session";
@@ -8,6 +8,7 @@ import { useCatalog, useDomains, useProducts } from "../../lib/queries";
 import type { CatalogRow, DataProduct, Domain, ProductType, TableDetail } from "../../lib/types";
 import { PageHeader, PlatformTile } from "../../ui/bits";
 import { Icon } from "../../ui/Icons";
+import { ColumnLineageCard } from "./ColumnLineage";
 import { LineageCard } from "./LineageGraph";
 import { StatusBadge, TypeBadge } from "./Onboarding";
 import { UsagePanel } from "./TablePage";
@@ -132,6 +133,19 @@ export function DomainTreePage() {
   }
   if (tableId) cols.push(<TableColumn key={`t${tableId}`} id={tableId} rows={rows} />);
 
+  // the box above the columns: the deepest level picked; its links open that level or product in the columns
+  const here = sub ?? domain ?? lob;
+  const chain = (d: Domain): Domain[] => { const up = domains.find(x => x.id === d.parent_id); return up ? [...chain(up), d] : [d]; };
+  const at = (d: Domain) => {
+    const [l, dd, s] = chain(d);
+    return { by: "domains", ...(l ? { lob: String(l.id) } : {}), ...(dd ? { d: String(dd.id) } : {}), ...(s ? { s: String(s.id) } : {}) };
+  };
+  const open = (d: Domain) => setParams(at(d), { replace: false });
+  const openProduct = (p: DataProduct) => {
+    const d = domains.find(x => x.id === p.domain?.id);
+    setParams({ ...(d ? at(d) : { by: "domains" }), p: String(p.id) }, { replace: false });
+  };
+
   // a newly opened column slides into view inside the strip (the page itself doesn't move); no slide for
   // people who asked for less motion
   const strip = useRef<HTMLDivElement>(null);
@@ -169,13 +183,60 @@ export function DomainTreePage() {
         </div>
       </div>
 
+      {by === "domains" && (here
+        ? <DomainBox d={here} under={under(here.id)} products={deep(here)} onDomain={open} onProduct={openProduct} full />
+        : lobs.length > 0 && (
+          <ul aria-label="Lines of business" className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2 xl:grid-cols-3">
+            {lobs.map(l => <li key={l.id} className="flex"><DomainBox d={l} under={under(l.id)} products={deep(l)} onDomain={open} onProduct={openProduct} /></li>)}
+          </ul>))}
+
       {cols.length > 1 && (
         <button type="button" onClick={back} className="btn btn-ghost btn-sm self-start md:hidden"><Icon.chevronLeft size={15} />Back</button>)}
 
-      <div ref={strip} className="miller flex w-full min-w-0 max-w-full gap-3 overflow-x-auto pb-2 md:min-h-[520px] md:items-stretch">
+      {(by !== "domains" || here || !lobs.length || cols.length > 1) && <div ref={strip} className="miller flex w-full min-w-0 max-w-full gap-3 overflow-x-auto pb-2 md:min-h-[520px] md:items-stretch">
         {cols}
-      </div>
+      </div>}
     </>
+  );
+}
+
+/**
+ * A line of business, domain or subdomain in one box: its name, where it sits, who owns it, what it is, and what it
+ * involves (the levels below it and its data products). Each of those opens in the columns.
+ */
+function DomainBox({ d, under, products, onDomain, onProduct, full = false }: {
+  d: Domain; under: Domain[]; products: DataProduct[]; onDomain: (d: Domain) => void; onProduct: (p: DataProduct) => void; full?: boolean;
+}) {
+  const [all, setAll] = useState(false);
+  const show = all ? products.length : full ? 8 : 4;
+  const level = ["Line of business", "Domain", "Subdomain"][d.level - 1] ?? "Subdomain";
+  const below = d.level === 1 ? "Domains" : "Subdomains";
+  const parents = d.path.slice(0, -1);
+  const mail = d.owner && /^\S+@\S+$/.test(d.owner);
+  const fact = (label: string, value: ReactNode) => <div className="min-w-0"><dt className="text-xs text-slate-600">{label}</dt><dd className="m-0 mt-0.5 text-[13.5px] break-words">{value}</dd></div>;
+  const chip = "inline-flex min-h-7 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 text-left text-[13px] text-slate-900 hover:border-slate-500";
+  return (
+    <section aria-label={`${level}: ${d.name}`} className={`card w-full px-5 py-4 ${full ? "grid gap-x-10 gap-y-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]" : "flex flex-col gap-4"}`}>
+      <div className="min-w-0">
+        <h2 className="m-0 text-[18px] leading-snug font-semibold">{full ? d.name : <button type="button" onClick={() => onDomain(d)} className="hit cursor-pointer border-0 bg-transparent p-0 text-left font-semibold text-brand hover:underline">{d.name}</button>}</h2>
+        <p className="m-0 mt-1.5 max-w-[68ch] text-[13.5px] leading-relaxed text-slate-800">{d.description || <span className="text-muted">No description yet.</span>}</p>
+        <dl className="m-0 mt-3 grid grid-cols-2 gap-x-4 gap-y-2">
+          {fact("Sits in", parents.length ? `${level} in ${parents.join(" › ")}` : "Top level")}
+          {fact("Owner", mail ? <a href={`mailto:${d.owner}`}>{d.owner}</a> : d.owner || <span className="text-muted">Not set</span>)}
+        </dl>
+      </div>
+      <div className="flex min-w-0 flex-col gap-3">
+        {(under.length > 0 || d.level < 3) && <div><h3 className="m-0 mb-1.5 text-xs font-semibold text-slate-600">{below} ({under.length})</h3>
+          {under.length ? <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">{under.map(x => <li key={x.id} className="max-w-full"><button type="button" className={chip} onClick={() => onDomain(x)}><span className="truncate">{x.name}</span></button></li>)}</ul>
+            : <p className="hint m-0">None.</p>}</div>}
+        <div><h3 className="m-0 mb-1.5 text-xs font-semibold text-slate-600">Data products ({products.length})</h3>
+          {products.length ? <ul className="m-0 flex list-none flex-wrap gap-1.5 p-0">
+            {products.slice(0, show).map(p => <li key={p.id} className="max-w-full"><button type="button" className={chip} onClick={() => onProduct(p)}>
+              <span aria-hidden="true" className="shrink-0 text-amber-700"><Icon.product size={14} /></span><span className="truncate">{p.name}</span></button></li>)}
+            {products.length > show && <li><button type="button" className="btn btn-ghost btn-sm" onClick={() => setAll(true)}>{products.length - show} more</button></li>}
+          </ul> : <p className="hint m-0">None yet.</p>}</div>
+      </div>
+    </section>
   );
 }
 
@@ -305,6 +366,7 @@ function TableColumn({ id, rows }: { id: number; rows: CatalogRow[] }) {
           </div>)}
 
         <LineageCard t={t} upstream={upstream} downstream={downstream} />
+        {!report && <ColumnLineageCard t={t} />}
         {!report && <UsagePanel t={t} side="writes" />}
       </>}
     </section>

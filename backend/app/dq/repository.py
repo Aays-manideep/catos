@@ -150,8 +150,30 @@ class DqRepository:
     def runs(self, source_id: int, full_name: str, limit: int = 20) -> list[dict]:
         with self.db.connect() as c:
             return [_run(r) for r in c.rows(
-                f"SELECT * FROM dq_runs WHERE source_system_id = ? AND table_full_name = ? ORDER BY id DESC {c.limit}",
-                (source_id, full_name, limit))]
+                f"SELECT * FROM dq_runs WHERE source_system_id = ? AND table_full_name = ? AND kind <> 'pipeline' "
+                f"ORDER BY id DESC {c.limit}", (source_id, full_name, limit))]
+
+    def pipeline_runs(self, source_id: int, full_name: str, limit: int = 20) -> list[dict]:
+        """Runs of the checks inside a pipeline, newest first."""
+        with self.db.connect() as c:
+            return [_run(r) for r in c.rows(
+                f"SELECT * FROM dq_runs WHERE source_system_id = ? AND table_full_name = ? AND kind = 'pipeline' "
+                f"ORDER BY finished_at DESC, id DESC {c.limit}", (source_id, full_name, limit))]
+
+    def add_pipeline_run(self, source_id: int, full_name: str, run_key: str, finished_at: str, by: Optional[str],
+                         values: dict) -> bool:
+        """Keep one pipeline run. False when it's already here (the same run can be picked up twice)."""
+        with self.db.connect() as c:
+            if c.row("SELECT id FROM dq_runs WHERE source_system_id = ? AND table_full_name = ? AND kind = 'pipeline' "
+                     "AND external_id = ?", (source_id, full_name, run_key)):
+                return False
+            c.insert("dq_runs", {
+                "source_system_id": source_id, "table_full_name": full_name, "kind": "pipeline", "status": "success",
+                "external_id": run_key, "started_by": by, "started_at": finished_at, "finished_at": finished_at,
+                "rows_checked": values["rows_checked"], "rows_failed": values["rows_failed"],
+                "rows_warned": values["rows_warned"], "score": values["score"],
+                "result_json": json.dumps(values["result"], default=str)})
+        return True
 
     def running(self, source_id: int, full_name: str, kind: str) -> Optional[dict]:
         with self.db.connect() as c:
@@ -220,12 +242,13 @@ class DqRepository:
                 c.insert("dq_schedules", {"source_system_id": source_id, "table_full_name": full_name, "cadence": cadence,
                                           "next_run_at": next_run_at, "updated_by": by, "updated_at": utcnow()})
 
-    OPTION_DEFAULTS = {"keep_samples": True, "show_text": False, "quarantine_table": None, "updated_by": None, "updated_at": None}
+    OPTION_DEFAULTS = {"keep_samples": True, "show_text": False, "quarantine_table": None, "results_table": None,
+                       "updated_by": None, "updated_at": None}
 
     def options(self, source_id: int, full_name: str) -> dict:
         """What a check run keeps of the failing rows. Not set yet = keep a masked sample, write nothing."""
         with self.db.connect() as c:
-            row = c.row("SELECT keep_samples, show_text, quarantine_table, updated_by, updated_at FROM dq_table_options "
+            row = c.row("SELECT keep_samples, show_text, quarantine_table, results_table, updated_by, updated_at FROM dq_table_options "
                         "WHERE source_system_id = ? AND table_full_name = ?", (source_id, full_name))
         if not row:
             return dict(self.OPTION_DEFAULTS)
@@ -237,6 +260,7 @@ class DqRepository:
             c.insert("dq_table_options", {"source_system_id": source_id, "table_full_name": full_name,
                                           "keep_samples": int(bool(options["keep_samples"])), "show_text": int(bool(options["show_text"])),
                                           "quarantine_table": options.get("quarantine_table") or None,
+                                          "results_table": options.get("results_table") or None,
                                           "updated_by": by, "updated_at": utcnow()})
         return self.options(source_id, full_name)
 

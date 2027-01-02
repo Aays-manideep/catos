@@ -94,6 +94,9 @@ class DatabricksRunner:
             params["samples"] = str(int(extra.get("samples") or 0))
             params["show_text"] = "true" if extra.get("show_text") else "false"
             params["quarantine"] = extra.get("quarantine") or ""
+        if extra and extra.get("results_table"):        # results the table's pipeline saved since last time
+            params["results_table"] = extra["results_table"]
+            params["results_since"] = extra.get("results_since") or ""
         if kind in ("check", "details"):
             params["checks"] = pack_checks(checks or [])     # details: the tables, as [{"name": ...}]
         if dimensions:
@@ -106,7 +109,7 @@ class DatabricksRunner:
         }
         if self.cluster_id:
             task["existing_cluster_id"] = self.cluster_id    # else Databricks uses serverless jobs compute
-        what = {"profile": "suggest checks", "details": "size and freshness"}.get(kind, "check")
+        what = {"profile": "suggest checks", "details": "size and freshness", "collect": "pipeline results"}.get(kind, "check")
         data = self._call("POST", "/api/2.1/jobs/runs/submit", body={
             "run_name": f"CatOS DQX {what}: {table}", "tasks": [task], "timeout_seconds": self.timeout_seconds})
         run_id = data.get("run_id")
@@ -173,12 +176,31 @@ class FakeRunner:
         del self._started[run_id]
         self._runs += 1
         extra = self._extra.pop(run_id, {})
+        if kind == "collect":
+            return Poll("success", result={"mode": "collect", "pipeline_runs": self._pipeline_runs(table, checks, extra)})
         result = self._check(table, checks, self._runs, dims)
         if extra.get("samples"):
             result["samples"] = self._samples(table, checks, result, int(extra["samples"]), bool(extra.get("show_text")))
         if extra.get("quarantine"):
             result["quarantine"] = {"table": extra["quarantine"], "rows": result["rows_failed"] + result["rows_warned"]}
+        if extra.get("results_table"):
+            result["pipeline_runs"] = self._pipeline_runs(table, [c for c in checks if not str((c.get("check") or {}).get("function")).startswith("catos_")], extra)
         return Poll("success", result={**result, "details": self._details(table)})
+
+    def _pipeline_runs(self, table: str, checks: list[dict], extra: dict) -> list[dict]:
+        """Made-up pipeline results: eight daily runs the first time, then one more each time."""
+        out = []
+        for back in range(7, -1, -1) if not extra.get("results_since") else [0]:
+            h = int(hashlib.sha1(f"{table}{self._runs}{back}".encode()).hexdigest(), 16)
+            rows = 300 + h % 900
+            found = [{"name": c["name"], "criticality": c.get("criticality", "error"),
+                      "rows": 0 if (h >> i) % 3 else (h >> i) % max(rows // 25, 1)} for i, c in enumerate(checks)]
+            worst = lambda level: max((c["rows"] for c in found if (c["criticality"] == "warn") == (level == "warn")), default=0)  # noqa: E731
+            out.append({"run_key": f"sample-{h % 10**12}",
+                        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() - back * 86400)),
+                        "result": {"pipeline": "nightly load (sample)", "rows": rows, "rows_failed": worst("error"),
+                                   "rows_warned": worst("warn"), "checks": found}})
+        return out
 
     def _samples(self, table: str, checks: list[dict], result: dict, limit: int, show_text: bool) -> dict:
         """Made-up failing rows, like the notebook's: numbers and dates as they are, text masked unless allowed."""

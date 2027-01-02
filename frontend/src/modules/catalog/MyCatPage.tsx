@@ -8,7 +8,7 @@ import type { AccessRequest } from "../../lib/types";
 import { Empty, PageHeader } from "../../ui/bits";
 import { Icon } from "../../ui/Icons";
 import { errorText, useToast } from "../../ui/Toast";
-import { TableCard } from "./TableCard";
+import { TableRows } from "./TableRows";
 
 const STATUS: Record<AccessRequest["status"], [string, string]> = {
   pending: ["Waiting", "bg-amber-100 text-amber-900"], approved: ["Approved", "bg-green-100 text-green-800"],
@@ -146,8 +146,8 @@ export function MyCatPage() {
       {mineTables.length > 0 && (
         <Section id="tables-h" title="Tables you look after" count={mineTables.length}
                  hint="Tables in data products where you're the owner or a steward.">
-          <ul className="grid grid-table-cards m-0 list-none gap-4 p-0">{mineTables.slice(0, 6).map(t => <TableCard key={t.id} t={t} dqOn={dqOn} />)}</ul>
-          {mineTables.length > 6 && <p className="hint m-0 text-sm">and {pl(mineTables.length - 6, "more table")}. <Link to="/catalog" className="hit">See them all in Data discovery</Link></p>}
+          <div className="card overflow-hidden"><TableRows rows={mineTables.slice(0, 10)} facts={{ dqOn }} label="My tables" /></div>
+          {mineTables.length > 10 && <p className="hint m-0 text-sm">and {pl(mineTables.length - 10, "more table")}. <Link to="/catalog" className="hit">See them all in Data discovery</Link></p>}
         </Section>
       )}
 

@@ -192,6 +192,9 @@ export interface AccessRequest {
 
 export interface DomainTag { value: string; table_count: number; domain_id: number | null }
 
+/** Column lineage of one table: `column` is this table's, `other_column` the one it comes from or feeds. */
+export interface ColumnLink { column: string; table: string; other_column: string; table_id: number | null; last_seen: string | null }
+export interface ColumnLineage { supported: boolean; can_read: boolean; read_at: string | null; read_by: string | null; days: number; truncated: boolean; upstream: ColumnLink[]; downstream: ColumnLink[] }
 export interface Domain {
   id: number; name: string; description: string | null; owner: string | null;
   parent_id: number | null; level: number; path: string[]; child_count: number;   // level 1 = line of business
@@ -227,9 +230,11 @@ export interface DqCheckResult { name: string; criticality: string; rows: number
 /** Failing rows a check run brought back: text values are "•••" unless the table shows them. */
 export interface DqSamples { columns: string[]; masked: boolean; rows: { values: (string | null)[]; errors: string[]; warnings: string[] }[] }
 export interface DqErrorRecords { keep_samples: boolean; show_text: boolean; quarantine_table: string | null; updated_by: string | null; updated_at: string | null }
-export interface DqPipeline { table: string; checks: unknown[]; count: number; snippet: string; skipped: string[] }
+export interface DqPipeline { table: string; checks: unknown[]; count: number; snippet: string; skipped: string[]; results_table: string | null; can_manage: boolean }
+/** One run of the checks inside the pipeline that writes the table. It never changes the table's own score. */
+export interface DqPipelineRun { id: number; finished_at: string; started_by: string | null; rows_checked: number; rows_failed: number; rows_warned: number; score: number | null; checks: DqCheckResult[] }
 export interface DqRun {
-  id: number; kind: "profile" | "check" | "details"; table_full_name?: string; status: RunStatus; run_url: string | null;
+  id: number; kind: "profile" | "check" | "details" | "collect"; table_full_name?: string; status: RunStatus; run_url: string | null;
   started_by: string | null; started_at: string; finished_at: string | null;
   rows_checked: number | null; rows_failed: number | null; rows_warned: number | null; score: number | null;
   result: { checks?: DqCheckResult[]; suggested?: number; samples?: DqSamples | null; samples_hidden?: boolean;
@@ -244,6 +249,7 @@ export interface DqTableView {
   schedule: DqSchedule | null; error_records?: DqErrorRecords; profile: DqProfile | null; stats: DqStats | null;
   setup: { ready: boolean; problem: string | null; compute: string | null };
   rules: DqRule[]; runs: DqRun[]; score: number | null; history: number[]; dimensions: DqDimension[];
+  pipeline?: { results_table: string | null; runs: DqPipelineRun[] };
 }
 export interface DqScore { score: number; checked_at: string; history: number[] }
 export interface DqOverviewRow {

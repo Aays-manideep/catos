@@ -43,7 +43,7 @@ def test_azure_sql_schema_uses_sql_server_types():
     assert "INT IDENTITY(1,1) PRIMARY KEY" in sql
     assert "AUTOINCREMENT" not in sql and " TEXT" not in sql      # SQLite-only words
     assert "CREATE TABLE IF NOT EXISTS" not in sql                 # not valid T-SQL
-    assert sql.count("IF OBJECT_ID(") == 31                        # one guard per table
+    assert sql.count("IF OBJECT_ID(") == 32                        # one guard per table
     # SQL Server allows only one cascade path per table, so only these remain
     # (columns and tags -> table_metadata, data_product_schemas, data_product_assets and data_product_markets
     #  -> data_products, domain_products -> domains, user_roles and product_assignments -> users):
@@ -59,7 +59,7 @@ def test_both_backends_define_the_same_tables_and_columns():
                 out[m.group(1)] = re.findall(r"^\s+(\w+)\s+[A-Z]", stmt, re.M)
         return out
     assert columns("sqlite") == columns("azure_sql")
-    assert len(columns("sqlite")) == 31
+    assert len(columns("sqlite")) == 32
 
 
 def test_repository_sql_has_no_sqlite_only_limit():

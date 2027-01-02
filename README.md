@@ -56,6 +56,9 @@ Useful frontend commands: `npm run typecheck`, `npm run build` (type-check + pro
 | ADLS Gen2 / Blob Storage | `az login` / managed identity | none |
 | Power BI | `az login` / managed identity (member of the workspace, Build on its models) | source table → model table → report |
 
+**Column lineage** (Databricks): read on request from a table's Lineage tab, from `system.access.column_lineage`
+or, without a SQL warehouse, the lineage REST API one column at a time. It is kept until someone reads it again.
+
 **Power BI** maps workspace → catalog, semantic model → schema, model tables → tables (columns and measures),
 reports → assets of type *Report* with a link to open them in Power BI. It uses the normal Power BI REST API as
 whoever CatOS signs in as, so no Power BI admin is needed. Exact source tables need the admin scanner APIs; without

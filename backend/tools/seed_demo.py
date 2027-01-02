@@ -33,6 +33,25 @@ DOMAINS = {   # line of business -> domain -> subdomains
     "Customer": {"CRM": [], "Orders": [], "Customer analytics": []},
 }
 
+ABOUT = {   # domain -> (owner, description)
+    "Supply": ("priya@example.com", "Everything from buying material to having stock in the right store: suppliers, plants, inventory and planning."),
+    "Finance": ("arjun@example.com", "The ledger, budgets and billing behind the monthly close."),
+    "Customer": ("sara@example.com", "Who buys, what they order and how they feel about it, across stores and online."),
+    "Supply chain": ("priya@example.com", "Who supplies what, and the master list of materials everyone joins to."),
+    "Inventory": ("kiran@example.com", "What is in stock, where it sits and how long it will last."),
+    "Demand planning": ("kiran@example.com", "How much will sell, and what to order because of it."),
+    "Stock levels": ("kiran@example.com", "Units on hand, units promised and weeks of cover per style and plant."),
+    "Warehousing": ("kiran@example.com", "Warehouses, moves between plants and stock counts."),
+    "Suppliers": ("priya@example.com", "Suppliers, their lead times and how reliably they deliver."),
+    "Materials": ("priya@example.com", "Materials, styles, colours and sizes."),
+    "Forecasting": ("kiran@example.com", "Weekly demand forecasts and how accurate they turned out."),
+    "General ledger": ("arjun@example.com", "Postings, accounts and cost centres."),
+    "Billing": ("arjun@example.com", "Invoices and payments."),
+    "CRM": ("sara@example.com", "Accounts, contacts, cases and campaigns from Salesforce."),
+    "Orders": ("sara@example.com", "Orders, lines, shipments and returns."),
+    "Customer analytics": ("sara@example.com", "The combined view of each customer."),
+}
+
 PRODUCTS = [   # name, type, domain, status, purpose, tables (schema.table)
     ("Inventory Health", "gold", "Stock levels", "certified",
      "Is there enough stock of each style, in the right place, for the coming weeks?",
@@ -211,7 +230,8 @@ def main():
         if name in have:
             ids[name] = have[name]["id"]
         else:
-            d = ok(c.post("/api/domains", json={"name": name, **({"parent_id": ids[parent]} if parent else {})}), f"domain {name}")
+            owner, about = ABOUT.get(name, (None, None))
+            d = ok(c.post("/api/domains", json={"name": name, "owner": owner, "description": about, **({"parent_id": ids[parent]} if parent else {})}), f"domain {name}")
             ids[name] = d["id"] if d else None
     for lob, doms in DOMAINS.items():
         domain(lob)
@@ -234,6 +254,11 @@ def main():
                                         json={"term_id": terms[name]}), f"link {path}"):
                 linked += 1
     print(f"3. {len(GLOSSARY)} glossary terms, linked to {linked} columns")
+
+    # column lineage of the calculated tables
+    for short in ("gold_supply.inventory_health", "gold_supply.supplier_otif", "gold_customer.customer_360",
+                  "demand_planning.forecast_accuracy", "oracle_orders.order_lines", "oracle_orders.sales_orders"):
+        ok(c.post(f"/api/catalog/tables/{tid(short)}/column-lineage"), f"column lineage {short}")
 
     # 5. quality: suggested checks accepted, a few added, three runs each for a history
     def finish(run):
@@ -265,6 +290,8 @@ def main():
         if short == "oracle_orders.order_lines":     # one table also keeps every failing row in a quarantine table
             ok(c.put(f"/api/dq/tables/{t}/error-records", json={"keep_samples": True, "show_text": False,
                                                                 "quarantine_table": f"{CAT}.dq_quarantine.order_lines_failed"}), "error records")
+        if short in ("oracle_orders.order_lines", "oracle_orders.sales_orders", "sap_inventory.stock_levels"):   # checked inside their pipelines too
+            ok(c.put(f"/api/dq/tables/{t}/pipeline", json={"results_table": f"{CAT}.dq_quarantine.pipeline_results"}), "pipeline results")
         for _ in range(3):
             run = ok(c.post(f"/api/dq/tables/{t}/run"), f"run {short}")
             if run:

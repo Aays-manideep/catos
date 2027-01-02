@@ -191,6 +191,19 @@ ACTIVITY_TABLES = [
 ]
 register_tables(ACTIVITY_TABLES, [("ix_table_activity_source", "table_activity", "source_system_id")])
 
+# Column-level lineage of a table, read from Databricks when someone asks (column_lineage.py).
+COLUMN_LINEAGE_TABLES = [
+    ("table_column_lineage", """
+    id               {PK},
+    source_system_id INTEGER NOT NULL,
+    table_full_name  {FULL} NOT NULL,
+    table_key        {NAME} NOT NULL UNIQUE,
+    lineage_json     {LONG},                         -- column to column links: names only
+    read_at          {TS},
+    read_by          {NAME}"""),
+]
+register_tables(COLUMN_LINEAGE_TABLES, [("ix_table_column_lineage_source", "table_column_lineage", "source_system_id")])
+
 
 # The business glossary (glossary.py): terms and what they mean, and the columns that hold them.
 GLOSSARY_TABLES = [

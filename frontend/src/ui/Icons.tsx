@@ -47,6 +47,7 @@ export const Icon = {
   key: (p: P) => <I {...p}><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M17 6l3 3M14 9l2 2" /></I>,
   coin: (p: P) => <I {...p}><circle cx="12" cy="12" r="9" /><path d="M15 9h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9M12 6v2M12 16v2" /></I>,
   pulse: (p: P) => <I {...p}><path d="M3 12h4l3-7 4 14 3-7h4" /></I>,
+  filter: (p: P) => <I {...p}><path d="M4 6h16M7 12h10M10 18h4" /></I>,
   flow: (p: P) => <I {...p}><path d="M3 7h11a3 3 0 0 1 0 6H8a3 3 0 0 0 0 6h13" /><path d="M18 16l3 3-3 3" /></I>,
   chat: (p: P) => <I {...p}><path d="M4 5h16v11H9l-5 4V5z" /><path d="M8 10h8M8 13h5" /></I>,
   user: (p: P) => <I {...p}><circle cx="12" cy="8" r="4" /><path d="M4 21c1-4 4-6 8-6s7 2 8 6" /></I>,

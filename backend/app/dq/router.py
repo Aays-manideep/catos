@@ -9,6 +9,8 @@ Data quality API (Databricks DQX).
   PUT    /api/dq/tables/{table_id}/schedule  run the checks daily / weekly by themselves (or stop)
   PUT    /api/dq/tables/{table_id}/error-records  what runs keep of failing rows (sample, masking, quarantine table)
   GET    /api/dq/tables/{table_id}/pipeline  the saved checks for a pipeline (DQ in motion) and code to run them
+  PUT    /api/dq/tables/{table_id}/pipeline  where the pipeline saves each run's result for CatOS
+  POST   /api/dq/tables/{table_id}/pipeline/collect  pick up the results saved since last time
   GET    /api/dq/runs/{run_id}               one run (asks Databricks if it's still going)
   PATCH  /api/dq/rules/{rule_id}             turn a check on or off, change its level, limits or name
   DELETE /api/dq/rules/{rule_id}             drop a check
@@ -25,7 +27,7 @@ from fastapi import APIRouter, Depends
 
 from app.core.auth import User
 from app.core.web import current_user, get_ctx
-from app.dq.models import CheckIn, DetailsIn, ErrorRecordsIn, RuleUpdate, ScheduleIn
+from app.dq.models import CheckIn, DetailsIn, ErrorRecordsIn, PipelineIn, RuleUpdate, ScheduleIn
 
 router = APIRouter(prefix="/api/dq", tags=["data quality"])
 
@@ -72,6 +74,16 @@ def set_error_records(table_id: int, body: ErrorRecordsIn, user: User = Depends(
 @router.get("/tables/{table_id}/pipeline")
 def pipeline(table_id: int, user: User = Depends(current_user), svc=Depends(_svc)):
     return svc.pipeline(user, table_id)
+
+
+@router.put("/tables/{table_id}/pipeline")
+def set_pipeline(table_id: int, body: PipelineIn, user: User = Depends(current_user), svc=Depends(_svc)):
+    return svc.set_results_table(user, table_id, body.results_table)
+
+
+@router.post("/tables/{table_id}/pipeline/collect", status_code=202)
+def collect_pipeline(table_id: int, user: User = Depends(current_user), svc=Depends(_svc)):
+    return svc.collect(user, table_id)
 
 
 @router.get("/runs/{run_id}")

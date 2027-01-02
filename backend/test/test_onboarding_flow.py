@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
-from test.helpers import make_client  # noqa: E402
+from test.helpers import make_client, plain  # noqa: E402
 
 MODULES = "onboarding,catalog,admin,dq"
 
@@ -418,7 +418,7 @@ def test_unity_activity_query_is_scoped_and_escaped():
                                                        "other_table": "c.s.src", "events": 3, "last_seen": "2026-12-20 01:00:00"}
     # the name goes in as a parameter, never into the SQL text (a quote or backslash can't break the query)
     assert "target_table_full_name = :table" in seen[0][0] and "source_table_full_name = :table" in seen[1][0]
-    assert "it's" not in seen[0][0] and seen[0][1] == [{"name": "table", "value": "cat.sch.it's"}]
+    assert "it's" not in seen[0][0] and plain(seen[0][1]) == [{"name": "table", "value": "cat.sch.it's"}]
     assert "date_sub(current_date(), 365)" in seen[0][0]
     no_wh = UnityCatalogConnector(SimpleNamespace(), warehouse_id=None)
     with pytest.raises(Exception, match="warehouse"):

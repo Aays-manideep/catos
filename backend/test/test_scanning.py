@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from test.helpers import Repos
+from test.helpers import Repos, plain
 from app.core.database import Database
 from app.core.connectors.models import LineageEdge
 from app.core.connectors.base import ConnectorError, UnsupportedAssetError
@@ -192,7 +192,7 @@ def test_unity_lineage_reads_system_table():
     assert edges == [LineageEdge(source="main.raw.orders", target="main.sales.orders", source_type="TABLE",
                                  target_type="TABLE", last_seen="2026-12-01")]
     assert "system.access.table_lineage" in captured["sql"] and captured["wh"] == "wh-1"
-    assert "'main'" not in captured["sql"] and captured["params"] == [{"name": "catalog", "value": "main"}, {"name": "schema", "value": "sales"}]
+    assert "'main'" not in captured["sql"] and plain(captured["params"]) == [{"name": "catalog", "value": "main"}, {"name": "schema", "value": "sales"}]
 
 
 def test_unity_lineage_without_warehouse_uses_rest_api():
